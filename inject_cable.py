@@ -702,20 +702,21 @@ super.onDestroy()
 """
 (pkg_dir / "CablePlayerActivity.kt").write_text(cable_code, encoding="utf-8")
 if "CablePlayerActivity" not in manifest_txt:
-activity_b64 = (
-"CiAgICAgICAgPGFjdGl2aXR5CiAgICAgICAgICAgIGFuZHJvaWQ6bmFtZT0iLkNhYmxlUGxheWVy"
-"QWN0aXZpdHkiCiAgICAgICAgICAgIGFuZHJvaWQ6bGFiZWw9IkNOQ1ZlcnNlIENhYmxlIFRWIgog"
-"ICAgICAgICAgICBhbmRyb2lkOmV4cG9ydGVkPSJ0cnVlIgogICAgICAgICAgICBhbmRyb2lkOmNv"
-"bmZpZ0NoYW5nZXM9Im9yaWVudGF0aW9ufHNjcmVlblNpemV8a2V5Ym9hcmR8a2V5Ym9hcmRIaWRk"
-"ZW58bmF2aWdhdGlvbiIKICAgICAgICAgICAgYW5kcm9pZDp0aGVtZT0iQGFuZHJvaWQ6c3R5bGUv"
-"VGhlbWUuTm9UaXRsZUJhci5GdWxsc2NyZWVuIj4KICAgICAgICAgICAgPGludGVudC1maWx0ZXI+"
-"CiAgICAgICAgICAgICAgICA8YWN0aW9uIGFuZHJvaWQ6bmFtZT0iYW5kcm9pZC5pbnRlbnQuYWN0"
-"aW9uLk1BSU4iIC8+CiAgICAgICAgICAgICAgICA8Y2F0ZWdvcnkgYW5kcm9pZDpuYW1lPSJhbmRy"
-"b2lkLmludGVudC5jYXRlZ29yeS5MQVVOQ0hFUiIgLz4KICAgICAgICAgICAgICAgIDxjYXRlZ29y"
-"eSBhbmRyb2lkOm5hbWU9ImFuZHJvaWQuaW50ZW50LmNhdGVnb3J5LkxFQU5CQUNLX0xBVU5DSEVS"
-"IiAvPgogICAgICAgICAgICA8L2ludGVudC1maWx0ZXI+CiAgICAgICAgPC9hY3Rpdml0eT4K"
-)
-activity_tag = base64.b64decode(activity_b64).decode("utf-8")
-manifest_txt = manifest_txt.replace("", activity_tag + "\n    ")
-manifest_path.write_text(manifest_txt, encoding="utf-8")
+    activity_b64 = (
+        "CiAgICAgICAgPGFjdGl2aXR5CiAgICAgICAgICAgIGFuZHJvaWQ6bmFtZT0iLkNhYmxlUGxheWVy"
+        "QWN0aXZpdHkiCiAgICAgICAgICAgIGFuZHJvaWQ6bGFiZWw9IkNOQ1ZlcnNlIENhYmxlIFRWIgog"
+        "ICAgICAgICAgICBhbmRyb2lkOmV4cG9ydGVkPSJ0cnVlIgogICAgICAgICAgICBhbmRyb2lkOmNv"
+        "bmZpZ0NoYW5nZXM9Im9yaWVudGF0aW9ufHNjcmVlblNpemV8a2V5Ym9hcmR8a2V5Ym9hcmRIaWRk"
+        "ZW58bmF2aWdhdGlvbiIKICAgICAgICAgICAgYW5kcm9pZDp0aGVtZT0iQGFuZHJvaWQ6c3R5bGUv"
+        "VGhlbWUuTm9UaXRsZUJhci5GdWxsc2NyZWVuIj4KICAgICAgICAgICAgPGludGVudC1maWx0ZXI+"
+        "CiAgICAgICAgICAgICAgICA8YWN0aW9uIGFuZHJvaWQ6bmFtZT0iYW5kcm9pZC5pbnRlbnQuYWN0"
+        "aW9uLk1BSU4iIC8+CiAgICAgICAgICAgICAgICA8Y2F0ZWdvcnkgYW5kcm9pZDpuYW1lPSJhbmRy"
+        "b2lkLmludGVudC5jYXRlZ29yeS5MQVVOQ0hFUiIgLz4KICAgICAgICAgICAgICAgIDxjYXRlZ29y"
+        "eSBhbmRyb2lkOm5hbWU9ImFuZHJvaWQuaW50ZW50LmNhdGVnb3J5LkxFQU5CQUNLX0xBVU5DSEVS"
+        "IiAvPgogICAgICAgICAgICA8L2ludGVudC1maWx0ZXI+CiAgICAgICAgPC9hY3Rpdml0eT4K"
+    )
+    activity_tag = base64.b64decode(activity_b64).decode("utf-8")
+    manifest_txt = manifest_txt.replace("</application>", activity_tag + "\n    </application>")
+    manifest_path.write_text(manifest_txt, encoding="utf-8")
+
 print("Successfully injected CablePlayerActivity into", pkg)
