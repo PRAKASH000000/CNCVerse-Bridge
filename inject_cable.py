@@ -2,7 +2,6 @@ import base64
 import pathlib
 import re
 
-# 1. Auto-detect CNCVerse-Bridge's exact Android package & source directory
 manifest_path = pathlib.Path("app/src/main/AndroidManifest.xml")
 manifest_txt = manifest_path.read_text(encoding="utf-8")
 
@@ -20,7 +19,6 @@ if not pkg_dir.exists():
     pkg_dir = pathlib.Path("app/src/main/kotlin") / pkg.replace(".", "/")
 pkg_dir.mkdir(parents=True, exist_ok=True)
 
-# 2. Ensure Media3 ExoPlayer + UI + OkHttp dependencies exist
 deps_to_add = [
     'implementation("androidx.media3:media3-exoplayer:1.4.1")',
     'implementation("androidx.media3:media3-ui:1.4.1")',
@@ -40,7 +38,9 @@ if add_block.strip():
     gradle_txt = re.sub(r"dependencies\s*\{", "dependencies {" + add_block, gradle_txt, count=1)
     gradle_app.write_text(gradle_txt, encoding="utf-8")
 
-# 3. Write CablePlayerActivity.kt cleanly
+lt = chr(60)
+gt = chr(62)
+
 cable_code = f"""package {pkg}
 
 import android.app.Activity
@@ -88,7 +88,7 @@ class CablePlayerActivity : Activity() {{
         val streamApi: String
     )
 
-    data class StreamCandidate(val url: String, val headers: Map<String, String>)
+    data class StreamCandidate(val url: String, val headers: Map{lt}String, String{gt})
 
     private val bridgeBase = "http:" + "//127.0.0.1:8080"
 
@@ -108,9 +108,9 @@ class CablePlayerActivity : Activity() {{
     private lateinit var infoBanner: TextView
     private lateinit var numPadView: TextView
 
-    private val allChannels = mutableListOf<CableChannel>()
-    private val groupNames = mutableListOf<String>()
-    private var filteredChannels = listOf<CableChannel>()
+    private val allChannels = mutableListOf{lt}CableChannel{gt}()
+    private val groupNames = mutableListOf{lt}String{gt}()
+    private var filteredChannels = listOf{lt}CableChannel{gt}()
     private var currentChannelIndex = 0
     private var selectedGroupIndex = 0
 
@@ -125,7 +125,7 @@ class CablePlayerActivity : Activity() {{
         numPadView.visibility = View.GONE
         if (targetNum != null) {{
             val idx = allChannels.indexOfFirst {{ it.number == targetNum }}
-            if (idx >= 0) playChannelByGlobalIndex(idx)
+            if (idx {gt}= 0) playChannelByGlobalIndex(idx)
             else Toast.makeText(this, "Channel $targetNum not found", Toast.LENGTH_SHORT).show()
         }}
     }}
@@ -238,29 +238,30 @@ class CablePlayerActivity : Activity() {{
     }}
 
     private fun wireDrawerEvents() {{
-        groupListView.setOnItemClickListener {{ _, _, position, _ ->
+        groupListView.setOnItemClickListener {{ _, _, position, _ -{gt}
             selectedGroupIndex = position
             updateChannelColumn(groupNames[position])
             channelListView.requestFocus()
         }}
         groupListView.setOnItemSelectedListener(object : android.widget.AdapterView.OnItemSelectedListener {{
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {{
+            override fun onItemSelected(parent: android.widget.AdapterView{lt}*{gt}?, view: View?, position: Int, id: Long) {{
                 selectedGroupIndex = position
                 updateChannelColumn(groupNames[position])
             }}
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {{}}
+            override fun onNothingSelected(parent: android.widget.AdapterView{lt}*{gt}?) {{}}
         }})
-        channelListView.setOnItemClickListener {{ _, _, position, _ ->
+        channelListView.setOnItemClickListener {{ _, _, position, _ -{gt}
             val ch = filteredChannels.getOrNull(position) ?: return@setOnItemClickListener
             val globalIdx = allChannels.indexOfFirst {{ it.number == ch.number }}
-            if (globalIdx >= 0) {{
+            if (globalIdx {gt}= 0) {{
                 closeDrawer()
                 playChannelByGlobalIndex(globalIdx)
-}}
-}}
-}}
-private fun refreshDrawerAdapters() {{
-groupNames.clear()
+            }}
+        }}
+    }}
+
+    private fun refreshDrawerAdapters() {{
+        groupNames.clear()
 groupNames.add("All Channels (${{allChannels.size}})")
 groupNames.addAll(allChannels.map {{ it.group }}.distinct())
 groupListView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_activated_1, groupNames)
@@ -290,26 +291,26 @@ if (code == KeyEvent.KEYCODE_BACK) {{ closeDrawer(); return true }}
 return super.dispatchKeyEvent(event)
 }}
 when (code) {{
-KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_GUIDE -> {{ openDrawer(); return true }}
-KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS -> {{ showBridgeSyncDialog(); return true }}
-KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {{
+KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_GUIDE -{gt} {{ openDrawer(); return true }}
+KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS -{gt} {{ showBridgeSyncDialog(); return true }}
+KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -{gt} {{
 if (allChannels.isNotEmpty()) playChannelByGlobalIndex((currentChannelIndex + 1) % allChannels.size)
 return true
 }}
-KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {{
+KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -{gt} {{
 if (allChannels.isNotEmpty()) {{
-val prev = if (currentChannelIndex - 1 < 0) allChannels.lastIndex else currentChannelIndex - 1
+val prev = if (currentChannelIndex - 1 {lt} 0) allChannels.lastIndex else currentChannelIndex - 1
 playChannelByGlobalIndex(prev)
 }}
 return true
 }}
-in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {{ handleDigitInput(code - KeyEvent.KEYCODE_0); return true }}
+in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -{gt} {{ handleDigitInput(code - KeyEvent.KEYCODE_0); return true }}
 }}
 }}
 return super.dispatchKeyEvent(event)
 }}
 private fun handleDigitInput(digit: Int) {{
-if (digitBuffer.length < 5) digitBuffer += digit.toString()
+if (digitBuffer.length {lt} 5) digitBuffer += digit.toString()
 numPadView.text = "CH $digitBuffer"
 numPadView.visibility = View.VISIBLE
 mainHandler.removeCallbacks(commitDigitsRunnable)
@@ -335,16 +336,16 @@ val req = Request.Builder().url(ch.streamApi).build()
 val json = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
 if (myToken != tuneToken) return@Thread
 val streams = json.optJSONArray("streams")
-val candidates = mutableListOf()
+val candidates = mutableListOf{lt}StreamCandidate{gt}()
 if (streams != null) {{
 for (i in 0 until streams.length()) {{
 val s = streams.getJSONObject(i)
 val url = s.optString("url").trim()
 if (!url.startsWith("http")) continue
-val headersMap = mutableMapOf<String, String>()
+val headersMap = mutableMapOf{lt}String, String{gt}()
 val reqHeaders = s.optJSONObject("behaviorHints")?.optJSONObject("proxyHeaders")?.optJSONObject("request")
 ?: s.optJSONObject("headers")
-reqHeaders?.keys()?.forEach {{ k -> headersMap[k] = reqHeaders.getString(k) }}
+reqHeaders?.keys()?.forEach {{ k -{gt} headersMap[k] = reqHeaders.getString(k) }}
 candidates.add(StreamCandidate(url, headersMap))
 }}
 }}
@@ -360,7 +361,7 @@ if (myToken == tuneToken) showInfoBanner(ch, "Start server in Repos & Plugins")
 }}
 }}.start()
 }}
-private fun startExoCandidate(ch: CableChannel, candidates: List, candIdx: Int, token: Int) {{
+private fun startExoCandidate(ch: CableChannel, candidates: List{lt}StreamCandidate{gt}, candIdx: Int, token: Int) {{
 if (token != tuneToken) return
 val cand = candidates.getOrNull(candIdx) ?: run {{
 showInfoBanner(ch, "Stream unavailable")
@@ -414,8 +415,8 @@ repoBtn.setOnClickListener {{
 dialog.dismiss()
 openBridgeManager()
 }}
-data class CatMeta(val id: String, val name: String, val type: String, val genres: List)
-val foundCats = mutableListOf<Pair<CatMeta, CheckBox>>()
+data class CatMeta(val id: String, val name: String, val type: String, val genres: List{lt}String{gt})
+val foundCats = mutableListOf{lt}Pair{lt}CatMeta, CheckBox{gt}{gt}()
 fetchBtn.setOnClickListener {{
 fetchBtn.isEnabled = false
 statusView.text = "Reading internal plugins..."
@@ -426,13 +427,13 @@ try {{
 val req = Request.Builder().url("$bridgeBase/manifest.json").build()
 val manifest = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
 val arr = manifest.optJSONArray("catalogs") ?: JSONArray()
-val parsed = mutableListOf()
+val parsed = mutableListOf{lt}CatMeta{gt}()
 for (i in 0 until arr.length()) {{
 val c = arr.getJSONObject(i)
 val id = c.optString("id")
 val name = c.optString("name", id)
 val type = c.optString("type", "tv")
-val genres = mutableListOf()
+val genres = mutableListOf{lt}String{gt}()
 val extras = c.optJSONArray("extra")
 if (extras != null) {{
 for (e in 0 until extras.length()) {{
@@ -482,11 +483,11 @@ if (chosen.isEmpty()) return@setOnClickListener
 saveBtn.isEnabled = false
 fetchBtn.isEnabled = false
 Thread {{
-val synced = mutableListOf()
-val seenIds = mutableSetOf()
+val synced = mutableListOf{lt}CableChannel{gt}()
+val seenIds = mutableSetOf{lt}String{gt}()
 var num = 101
 for (cat in chosen) {{
-val endpoints = mutableListOf<Pair<String, String>>()
+val endpoints = mutableListOf{lt}Pair{lt}String, String{gt}{gt}()
 endpoints.add(cat.name to "$bridgeBase/catalog/${{cat.type}}/${{cat.id}}.json")
 for (g in cat.genres) {{
 val enc = URLEncoder.encode(g, "UTF-8").replace("+", "%20")
@@ -525,7 +526,7 @@ openDrawer()
 dialog.show()
 }}
 private fun cacheFile(): File = File(filesDir, "merged_cable_channels.json")
-private fun saveChannelsToCache(list: List) {{
+private fun saveChannelsToCache(list: List{lt}CableChannel{gt}) {{
 val arr = JSONArray()
 for (ch in list) {{
 arr.put(JSONObject().apply {{
@@ -554,30 +555,7 @@ player = null
 }}
 }}
 """
-
-# Auto-fix any  angle brackets stripped by mobile browser paste
-
-fixes = [
-("val allChannels = mutableListOf()", "val allChannels = mutableListOf()"),
-("val groupNames = mutableListOf()", "val groupNames = mutableListOf()"),
-("var filteredChannels = listOf()", "var filteredChannels = listOf()"),
-("val candidates = mutableListOf()", "val candidates = mutableListOf()"),
-("candidates: List,", "candidates: List,"),
-("val genres: List)", "val genres: List)"),
-("val foundCats = mutableListOf()", "val foundCats = mutableListOf<Pair<CatMeta, CheckBox>>()"),
-("val parsed = mutableListOf()", "val parsed = mutableListOf()"),
-("val genres = mutableListOf()", "val genres = mutableListOf()"),
-("val synced = mutableListOf()", "val synced = mutableListOf()"),
-("val endpoints = mutableListOf()", "val endpoints = mutableListOf<Pair<String, String>>()"),
-("val seenIds = mutableSetOf()", "val seenIds = mutableSetOf()"),
-("list: List)", "list: List)"),
-]
-for bad, good in fixes:
-cable_code = cable_code.replace(bad, good)
 (pkg_dir / "CablePlayerActivity.kt").write_text(cable_code, encoding="utf-8")
-
-4. Register CablePlayerActivity in AndroidManifest.xml (using Base64 so http:// namespace stays exact)
-
 if "CablePlayerActivity" not in manifest_txt:
 activity_b64 = (
 "CiAgICAgICAgPGFjdGl2aXR5CiAgICAgICAgICAgIGFuZHJvaWQ6bmFtZT0iLkNhYmxlUGxheWVy"
