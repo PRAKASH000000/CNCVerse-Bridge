@@ -310,15 +310,21 @@ playChannelByGlobalIndex(savedIdx)
 }}
 }}
 private fun ensureServerRunning() {{
-try {{
-val intent = Intent(this, StremioForegroundService::class.java)
-if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-startForegroundService(intent)
-}} else {{
-startService(intent)
+    try {{
+        com.cncverse.stremiobridge.plugin.PluginUIContext.currentActivity = this
+        if (com.cncverse.stremiobridge.plugin.GlobalPluginManager.loader == null) {{
+            com.cncverse.stremiobridge.plugin.GlobalPluginManager.loader =
+                com.cncverse.stremiobridge.plugin.PluginLoader(applicationContext)
+        }}
+        val intent = Intent(this, StremioForegroundService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+            startForegroundService(intent)
+        }} else {{
+            startService(intent)
+        }}
+    }} catch (_: Throwable) {{}}
 }}
-}} catch (_: Throwable) {{}}
-}}
+
 private fun openBridgeManager() {{
 try {{
 startActivity(Intent(this, MainActivity::class.java))
