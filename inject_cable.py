@@ -108,9 +108,9 @@ class CablePlayerActivity : Activity() {{
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val okHttp = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private lateinit var playerView: PlayerView
@@ -311,7 +311,6 @@ playChannelByGlobalIndex(savedIdx)
 }}
 private fun ensureServerRunning() {{
     try {{
-        com.cncverse.stremiobridge.plugin.PluginUIContext.currentActivity = this
         if (com.cncverse.stremiobridge.plugin.GlobalPluginManager.loader == null) {{
             com.cncverse.stremiobridge.plugin.GlobalPluginManager.loader =
                 com.cncverse.stremiobridge.plugin.PluginLoader(applicationContext)
@@ -464,72 +463,104 @@ centerAlertView.visibility = View.VISIBLE
 }}.start()
 }}
 private fun startExoCandidate(ch: CableChannel, candidates: List<StreamCandidate>, candIdx: Int, token: Int) {{
-if (token != tuneToken || isFinishing || isDestroyed) return
-val cand = candidates.getOrNull(candIdx) ?: run {{
-showInfoBanner(ch, "Stream unavailable")
-centerAlertView.text = "Stream Unavailable"
-centerAlertView.visibility = View.VISIBLE
-return
+    if (token != tuneToken || isFinishing || isDestroyed) return
+    val cand = candidates.getOrNull(candIdx) ?: run {{
+        showInfoBanner(ch, "Stream unavailable")
+        centerAlertView.text = "Stream Unavailable"
+        centerAlertView.visibility = View.VISIBLE
+        return
+    }}
+
+    releasePlayerSafely()
+
+    val bandwidthMeter = DefaultBandwidthMeter.Builder(this).build()
+
+    val trackSelector = DefaultTrackSelector(
+        this,
+        AdaptiveTrackSelection.Factory(
+            6000,
+            15000,
+            15000,
+            0.70f
+        )
+    ).apply {{
+        setParameters(
+            buildUponParameters()
+                .setMaxVideoSize(1920, 1080)
+                .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .setForceHighestSupportedBitrate(false)
+        )
+    }}
+
+    val loadControl = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            4000,
+            10000,
+            1500,
+            2500
+        )
+        .setTargetBufferBytes(8 * 1024 * 1024)
+        .setPrioritizeTimeOverSizeThresholds(true)
+        .build()
+
+    val renderersFactory = DefaultRenderersFactory(this)
+        .setEnableDecoderFallback(true)
+        .setAllowedVideoJoiningTimeMs(5000)
+
+    val dsFactory = OkHttpDataSource.Factory(okHttp)
+        .setDefaultRequestProperties(cand.headers)
+        .setTransferListener(bandwidthMeter)
+
+    var transientRetries = 0
+
+    player = ExoPlayer.Builder(this, renderersFactory)
+        .setBandwidthMeter(bandwidthMeter)
+        .setTrackSelector(trackSelector)
+        .setLoadControl(loadControl)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
+        .build().apply {{
+            playerView.player = this
+            setVideoScalingMode(androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            addListener(object : Player.Listener {{
+                override fun onPlaybackStateChanged(state: Int) {{
+                    if (token != tuneToken || isFinishing || isDestroyed) return
+                    if (state == Player.STATE_READY) {{
+                        transientRetries = 0
+                        centerAlertView.visibility = View.GONE
+                        val height = videoFormat?.height ?: 0
+                        val resLabel = if (height > 0) "LIVE • ${{height}}p" else "LIVE"
+                        showInfoBanner(ch, resLabel)
+                    }}
+                }}
+
+                override fun onPlayerError(error: PlaybackException) {{
+                    if (token != tuneToken || isFinishing || isDestroyed) return
+                    val isNetworkDrop =
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                    if (isNetworkDrop && transientRetries < 2) {{
+                        transientRetries++
+                        showInfoBanner(ch, "Rebuffering ($transientRetries/2)...")
+                        mainHandler.postDelayed({{
+                            if (token == tuneToken && !isFinishing && !isDestroyed) {{
+                                prepare()
+                                playWhenReady = true
+                            }}
+                        }}, 1200)
+                    }} else {{
+                        startExoCandidate(ch, candidates, candIdx + 1, token)
+                    }}
+                }}
+            }})
+            setMediaItem(MediaItem.fromUri(cand.url))
+            prepare()
+            playWhenReady = true
+        }}
 }}
-releasePlayerSafely()
-val bandwidthMeter = DefaultBandwidthMeter.Builder(this).build()
-val trackSelector = DefaultTrackSelector(
-this,
-AdaptiveTrackSelection.Factory(
-5000,
-10000,
-10000,
-0.75f
-)
-).apply {{
-setParameters(
-buildUponParameters()
-.setAllowVideoMixedMimeTypeAdaptiveness(true)
-.setAllowAudioMixedMimeTypeAdaptiveness(true)
-.setForceHighestSupportedBitrate(false)
-)
-}}
-val loadControl = DefaultLoadControl.Builder()
-.setBufferDurationsMs(
-8000,
-20000,
-2000,
-4000
-)
-.setTargetBufferBytes(25 * 1024 * 1024)
-.setPrioritizeTimeOverSizeThresholds(false)
-.build()
-val renderersFactory = DefaultRenderersFactory(this)
-.setEnableDecoderFallback(true)
-.setAllowedVideoJoiningTimeMs(5000)
-val dsFactory = OkHttpDataSource.Factory(okHttp)
-.setDefaultRequestProperties(cand.headers)
-.setTransferListener(bandwidthMeter)
-player = ExoPlayer.Builder(this, renderersFactory)
-.setBandwidthMeter(bandwidthMeter)
-.setTrackSelector(trackSelector)
-.setLoadControl(loadControl)
-.setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
-.build().apply {{
-playerView.player = this
-addListener(object : Player.Listener {{
-override fun onPlaybackStateChanged(state: Int) {{
-if (state == Player.STATE_READY && token == tuneToken) {{
-centerAlertView.visibility = View.GONE
-val height = videoFormat?.height ?: 0
-val resLabel = if (height > 0) "LIVE • ${{height}}p" else "LIVE"
-showInfoBanner(ch, resLabel)
-}}
-}}
-override fun onPlayerError(error: PlaybackException) {{
-if (token == tuneToken) startExoCandidate(ch, candidates, candIdx + 1, token)
-}}
-}})
-setMediaItem(MediaItem.fromUri(cand.url))
-prepare()
-playWhenReady = true
-}}
-}}
+
 private fun showBridgeSyncDialog() {{
 if (isFinishing || isDestroyed) return
 activeDialog?.dismiss()
