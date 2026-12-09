@@ -2,6 +2,27 @@ import base64
 from pathlib import Path
 
 root = Path(".")
+
+# 1. Ensure Media3 & OkHttp dependencies exist in androidApp/build.gradle.kts
+gradle_kts = root / "androidApp/build.gradle.kts"
+if gradle_kts.exists():
+    g_txt = gradle_kts.read_text(encoding="utf-8")
+    deps_to_add = []
+    if "media3-exoplayer" not in g_txt:
+        deps_to_add.extend([
+            '    implementation("androidx.media3:media3-exoplayer:1.4.1")',
+            '    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")',
+            '    implementation("androidx.media3:media3-ui:1.4.1")',
+            '    implementation("androidx.media3:media3-datasource-okhttp:1.4.1")',
+        ])
+    if "com.squareup.okhttp3:okhttp" not in g_txt:
+        deps_to_add.append('    implementation("com.squareup.okhttp3:okhttp:4.12.0")')
+    if deps_to_add:
+        block = "\ndependencies {\n" + "\n".join(deps_to_add) + "\n}\n"
+        gradle_kts.write_text(g_txt + block, encoding="utf-8")
+        print("Added Media3 & OkHttp dependencies to androidApp/build.gradle.kts")
+
+# 2. Locate AndroidManifest.xml
 manifest_candidates = [
     root / "androidApp/src/main/AndroidManifest.xml",
     root / "androidApp/src/androidMain/AndroidManifest.xml",
@@ -24,6 +45,7 @@ if not (src_base / "kotlin").exists() and (src_base / "java").exists():
     pkg_dir = src_base / "java" / Path(*pkg.split("."))
 pkg_dir.mkdir(parents=True, exist_ok=True)
 
+# 3. Generate CablePlayerActivity.kt
 cable_code = f"""package {pkg}
 
 import android.app.Activity
@@ -261,35 +283,32 @@ class CablePlayerActivity : Activity() {{
             setBackgroundColor(Color.parseColor("#CC141414"))
             setTextColor(Color.WHITE)
             textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(48, 28, 48, 28)
-            visibility = View.GONE
-        }}
-        val centerParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.CENTER
-        )
-        root.addView(centerAlertView, centerParams)
-
-        playerView.setOnClickListener {{
-            if (drawerOverlay.visibility == View.VISIBLE) closeDrawer() else openDrawer()
-        }}
-
-        setContentView(root)
-        loadCachedChannels()
-        if (allChannels.isEmpty()) {{
-            showBridgeSyncDialog()
-        }} else {{
-            refreshDrawerAdapters()
-            val savedIdx = getSharedPreferences("cable_player_prefs", MODE_PRIVATE)
-                .getInt("last_channel_idx", 0)
-                .coerceIn(0, allChannels.lastIndex)
-            playChannelByGlobalIndex(savedIdx)
-        }}
-    }}
-
+typeface = Typeface.DEFAULT_BOLD
+gravity = Gravity.CENTER
+setPadding(48, 28, 48, 28)
+visibility = View.GONE
+}}
+val centerParams = FrameLayout.LayoutParams(
+FrameLayout.LayoutParams.WRAP_CONTENT,
+FrameLayout.LayoutParams.WRAP_CONTENT,
+Gravity.CENTER
+)
+root.addView(centerAlertView, centerParams)
+playerView.setOnClickListener {{
+if (drawerOverlay.visibility == View.VISIBLE) closeDrawer() else openDrawer()
+}}
+setContentView(root)
+loadCachedChannels()
+if (allChannels.isEmpty()) {{
+showBridgeSyncDialog()
+}} else {{
+refreshDrawerAdapters()
+val savedIdx = getSharedPreferences("cable_player_prefs", MODE_PRIVATE)
+.getInt("last_channel_idx", 0)
+.coerceIn(0, allChannels.lastIndex)
+playChannelByGlobalIndex(savedIdx)
+}}
+}}
 private fun ensureServerRunning() {{
 try {{
 val intent = Intent(this, StremioForegroundService::class.java)
@@ -385,7 +404,7 @@ mainHandler.postDelayed(commitDigitsRunnable, 1600)
 }}
 private fun showInfoBanner(ch: CableChannel, status: String = "") {{
 val suffix = if (status.isNotEmpty()) "  -  $status" else ""
-infoBanner.text = "${{ch.number}}   ${{ch.name}}\n[${{ch.group}}]$suffix"
+infoBanner.text = "${{ch.number}}   ${{ch.name}}\\n[${{ch.group}}]$suffix"
 infoBanner.visibility = View.VISIBLE
 mainHandler.removeCallbacks(hideBannerRunnable)
 mainHandler.postDelayed(hideBannerRunnable, 4000)
@@ -714,9 +733,8 @@ if "CablePlayerActivity" not in manifest_txt:
         "b2lkLmludGVudC5jYXRlZ29yeS5MQVVOQ0hFUiIgLz4KICAgICAgICAgICAgICAgIDxjYXRlZ29y"
         "eSBhbmRyb2lkOm5hbWU9ImFuZHJvaWQuaW50ZW50LmNhdGVnb3J5LkxFQU5CQUNLX0xBVU5DSEVS"
         "IiAvPgogICAgICAgICAgICA8L2ludGVudC1maWx0ZXI+CiAgICAgICAgPC9hY3Rpdml0eT4K"
-    )
+)
     activity_tag = base64.b64decode(activity_b64).decode("utf-8")
-    manifest_txt = manifest_txt.replace("</application>", activity_tag + "\n    </application>")
+    manifest_txt = manifest_txt.replace("", activity_tag + "\n    ")
     manifest_path.write_text(manifest_txt, encoding="utf-8")
-
-print("Successfully injected CablePlayerActivity into", pkg)
+    print("Successfully injected CablePlayerActivity into", pkg)
