@@ -52,15 +52,18 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.AbsListView
 import android.widget.ArrayAdapter
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.FrameLayout
@@ -102,7 +105,8 @@ data class CableChannel(
     val number: Int,
     val name: String,
     val group: String,
-    val streamApi: String
+    val streamApi: String,
+    val label: String = "$number   $name"
 )
 
 data class StreamCandidate(
@@ -197,7 +201,7 @@ class CablePlayerActivity : Activity() {{
 
         drawerOverlay = LinearLayout(this).apply {{
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.parseColor("#E6101014"))
+            setBackgroundColor(Color.parseColor("#FF101014"))
             visibility = View.GONE
             setPadding(24, 24, 24, 24)
         }}
@@ -225,6 +229,8 @@ class CablePlayerActivity : Activity() {{
         groupListView = ListView(this).apply {{
             setPadding(8, 16, 8, 16)
             dividerHeight = 1
+            isScrollingCacheEnabled = false
+            isAnimationCacheEnabled = false
             setOnItemClickListener {{ _, _, position, _ ->
                 selectedGroupIndex = position
                 updateChannelColumn(groupNames[position])
@@ -239,8 +245,10 @@ class CablePlayerActivity : Activity() {{
         )
 
         channelListView = ListView(this).apply {{
-            setPadding(16, 32, 24, 32)
+            setPadding(16, 16, 24, 16)
             dividerHeight = 1
+            isScrollingCacheEnabled = false
+            isAnimationCacheEnabled = false
             setOnItemClickListener {{ _, _, position, _ ->
                 val chosen = filteredChannels.getOrNull(position) ?: return@setOnItemClickListener
                 val globalIdx = allChannels.indexOfFirst {{ it.number == chosen.number }}
@@ -339,21 +347,13 @@ class CablePlayerActivity : Activity() {{
             }}
             CoroutineScope(Dispatchers.IO).launch {{
                 try {{
-                    if (!com.cncverse.stremiobridge.server.StremioServer.isRunning) {{
+                    val status = com.cncverse.stremiobridge.state.ServerState.status.value
+                    if (status is com.cncverse.stremiobridge.state.ServerStatus.Stopped ||
+                        status is com.cncverse.stremiobridge.state.ServerStatus.Error) {{
                         com.cncverse.stremiobridge.server.BridgeRuntime.startBridge(8080)
                     }}
                 }} catch (_: Throwable) {{}}
             }}
-            mainHandler.postDelayed({{
-                try {{
-                    val intent = Intent(this, StremioForegroundService::class.java)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-                        startForegroundService(intent)
-                    }} else {{
-                        startService(intent)
-                    }}
-                }} catch (_: Throwable) {{}}
-            }}, 400)
         }} catch (_: Throwable) {{}}
     }}
 
@@ -386,10 +386,36 @@ class CablePlayerActivity : Activity() {{
         if (selectedGroupIndex == 0) {{
             filteredChannels.addAll(allChannels)
         }} else {{
-            filteredChannels.addAll(allChannels.filter {{ it.group == groupLabel }})
+            for (ch in allChannels) {{
+                if (ch.group == groupLabel) filteredChannels.add(ch)
+            }}
         }}
-        val labels = filteredChannels.map {{ "${{it.number}}   ${{it.name}}" }}
-        channelListView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+        val density = resources.displayMetrics.density
+        val rowHeight = (52 * density).toInt()
+        val padH = (16 * density).toInt()
+        channelListView.adapter = object : BaseAdapter() {{
+            override fun getCount(): Int = filteredChannels.size
+            override fun getItem(position: Int): Any = filteredChannels[position]
+            override fun getItemId(position: Int): Long = filteredChannels[position].number.toLong()
+            override fun hasStableIds(): Boolean = true
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {{
+                val tv = (convertView as? TextView) ?: TextView(this@CablePlayerActivity).apply {{
+                    layoutParams = AbsListView.LayoutParams(
+                        AbsListView.LayoutParams.MATCH_PARENT,
+                        rowHeight
+                    )
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(padH, 0, padH, 0)
+                    textSize = 17f
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
+                }}
+                tv.text = filteredChannels[position].label
+                return tv
+            }}
+        }}
     }}
 
     private fun openDrawer() {{
@@ -521,7 +547,6 @@ class CablePlayerActivity : Activity() {{
             }}
         }}.start()
     }}
-
     private fun startExoCandidate(ch: CableChannel, candidates: ArrayList<StreamCandidate>, candIdx: Int, token: Int) {{
         if (token != tuneToken || isFinishing || isDestroyed) return
         val cand = candidates.getOrNull(candIdx) ?: run {{
@@ -564,6 +589,7 @@ class CablePlayerActivity : Activity() {{
             .setTargetBufferBytes(12 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
+
         val renderersFactory = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
             .forceEnableMediaCodecAsynchronousQueueing()
@@ -651,7 +677,7 @@ class CablePlayerActivity : Activity() {{
         val repoBtn = Button(this).apply {{ text = "Open Repos & Start Internal Server" }}
         val fetchBtn = Button(this).apply {{ text = "1. Load Installed Plugins" }}
         val statusView = TextView(this).apply {{
-            text = "First add repos and start the server, then tap Load Installed Plugins."
+            text = "Tap Load Installed Plugins (or Open Repos if none installed yet)."
             setPadding(0, 10, 0, 10)
         }}
         val checkContainer = LinearLayout(this).apply {{ orientation = LinearLayout.VERTICAL }}
@@ -690,12 +716,25 @@ class CablePlayerActivity : Activity() {{
             checkContainer.removeAllViews()
             foundCats.clear()
             foundBoxes.clear()
-
             Thread {{
                 try {{
-                    val req = Request.Builder().url("$bridgeBase/manifest.json").build()
-                    val manifest = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
-                    val arr = manifest.optJSONArray("catalogs") ?: JSONArray()
+                    ensureServerRunning()
+                    var manifest: JSONObject? = null
+                    for (tryIdx in 1..10) {{
+                        try {{
+                            val req = Request.Builder().url("$bridgeBase/manifest.json").build()
+                            manifest = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
+                            if ((manifest?.optJSONArray("catalogs")?.length() ?: 0) > 0) break
+                        }} catch (_: Throwable) {{}}
+                        runOnUiThread {{
+                            if (!isFinishing && !isDestroyed) {{
+                                statusView.text = "Booting server & plugins ($tryIdx/10)..."
+                            }}
+                        }}
+                        Thread.sleep(2000)
+                    }}
+                    val finalManifest = manifest ?: throw IllegalStateException("Server not ready")
+                    val arr = finalManifest.optJSONArray("catalogs") ?: JSONArray()
                     val parsed = ArrayList<CatMeta>()
                     for (i in 0 until arr.length()) {{
                         val c = arr.getJSONObject(i)
@@ -715,11 +754,12 @@ class CablePlayerActivity : Activity() {{
                         }}
                         if (id.isNotEmpty()) parsed.add(CatMeta(id, name, type, genres))
                     }}
+
                     runOnUiThread {{
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         fetchBtn.isEnabled = true
                         if (parsed.isEmpty()) {{
-                            statusView.text = "Server stopped or 0 plugins enabled! Tap Open Repos above first."
+                            statusView.text = "0 plugins enabled! Tap Open Repos above to install plugins."
                             return@runOnUiThread
                         }}
                         statusView.text = "Select plugins for your Cable TV list"
@@ -744,12 +784,11 @@ class CablePlayerActivity : Activity() {{
                     runOnUiThread {{
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         fetchBtn.isEnabled = true
-                        statusView.text = "Internal server not started yet. Tap Open Repos & Start Server above."
+                        statusView.text = "Could not connect to internal server. Tap Open Repos above."
                     }}
                 }}
             }}.start()
         }}
-
         saveBtn.setOnClickListener {{
             val chosen = ArrayList<CatMeta>()
             for (idx in foundCats.indices) {{
