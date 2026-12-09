@@ -77,11 +77,15 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -91,6 +95,7 @@ import java.net.URLEncoder
 import java.util.ArrayList
 import java.util.HashMap
 import java.util.HashSet
+import java.util.LinkedHashMap
 import java.util.concurrent.TimeUnit
 
 data class CableChannel(
@@ -327,16 +332,28 @@ class CablePlayerActivity : Activity() {{
 
     private fun ensureServerRunning() {{
         try {{
+            com.cncverse.stremiobridge.repo.RepoManager.loadSavedRepos()
             if (com.cncverse.stremiobridge.plugin.GlobalPluginManager.loader == null) {{
                 com.cncverse.stremiobridge.plugin.GlobalPluginManager.loader =
                     com.cncverse.stremiobridge.plugin.PluginLoader(applicationContext)
             }}
-            val intent = Intent(this, StremioForegroundService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-                startForegroundService(intent)
-            }} else {{
-                startService(intent)
+            CoroutineScope(Dispatchers.IO).launch {{
+                try {{
+                    if (!com.cncverse.stremiobridge.server.StremioServer.isRunning) {{
+                        com.cncverse.stremiobridge.server.BridgeRuntime.startBridge(8080)
+                    }}
+                }} catch (_: Throwable) {{}}
             }}
+            mainHandler.postDelayed({{
+                try {{
+                    val intent = Intent(this, StremioForegroundService::class.java)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                        startForegroundService(intent)
+                    }} else {{
+                        startService(intent)
+                    }}
+                }} catch (_: Throwable) {{}}
+            }}, 400)
         }} catch (_: Throwable) {{}}
     }}
 
@@ -355,7 +372,6 @@ class CablePlayerActivity : Activity() {{
         }} catch (_: Throwable) {{}}
         player = null
     }}
-
     private fun refreshDrawerAdapters() {{
         groupNames.clear()
         groupNames.add("All Channels (${{allChannels.size}})")
@@ -375,6 +391,7 @@ class CablePlayerActivity : Activity() {{
         val labels = filteredChannels.map {{ "${{it.number}}   ${{it.name}}" }}
         channelListView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
     }}
+
     private fun openDrawer() {{
         if (allChannels.isEmpty()) {{ showBridgeSyncDialog(); return }}
         infoBanner.visibility = View.GONE
@@ -451,7 +468,7 @@ class CablePlayerActivity : Activity() {{
         val myToken = ++tuneToken
         releasePlayerSafely()
         centerAlertView.visibility = View.GONE
-        showInfoBanner(ch, if (attempt == 0) "Tuning..." else "Starting server ($attempt/3)...")
+        showInfoBanner(ch, if (attempt == 0) "Tuning..." else "Starting server ($attempt/10)...")
 
         Thread {{
             try {{
@@ -490,10 +507,10 @@ class CablePlayerActivity : Activity() {{
             }} catch (_: Throwable) {{
                 mainHandler.post {{
                     if (myToken == tuneToken && !isFinishing && !isDestroyed) {{
-                        if (attempt < 3) {{
+                        if (attempt < 10) {{
                             mainHandler.postDelayed({{
                                 if (myToken == tuneToken) playChannelByGlobalIndex(index, attempt + 1)
-                            }}, 2500)
+                            }}, 2000)
                         }} else {{
                             showInfoBanner(ch, "Start server in Repos & Plugins")
                             centerAlertView.text = "Stream Unavailable\\nStart Internal Server"
@@ -521,34 +538,35 @@ class CablePlayerActivity : Activity() {{
         val trackSelector = DefaultTrackSelector(
             this,
             AdaptiveTrackSelection.Factory(
-                15000,
-                30000,
-                30000,
-                0.70f
+                10000,
+                25000,
+                25000,
+                0.75f
             )
         ).apply {{
             setParameters(
                 buildUponParameters()
                     .setMaxVideoSize(1920, 1080)
-                    .setAllowVideoMixedMimeTypeAdaptiveness(true)
-                    .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                    .setAllowVideoMixedMimeTypeAdaptiveness(false)
+                    .setAllowVideoNonSeamlessAdaptiveness(false)
+                    .setAllowAudioMixedMimeTypeAdaptiveness(false)
                     .setForceHighestSupportedBitrate(false)
             )
         }}
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                5000,
-                12000,
+                6000,
+                18000,
                 2000,
-                3500
+                4000
             )
-            .setTargetBufferBytes(10 * 1024 * 1024)
+            .setTargetBufferBytes(12 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-
         val renderersFactory = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
+            .forceEnableMediaCodecAsynchronousQueueing()
             .setAllowedVideoJoiningTimeMs(5000)
 
         val reqHeaders = LinkedHashMap<String, String>(cand.headers)
@@ -570,12 +588,22 @@ class CablePlayerActivity : Activity() {{
             )
         }}
 
+        val mediaItem = mediaItemBuilder.build()
+        val isHls = cand.url.contains(".m3u8", ignoreCase = true)
+        val mediaSource = if (isHls) {{
+            HlsMediaSource.Factory(dsFactory)
+                .setAllowChunklessPreparation(true)
+                .createMediaSource(mediaItem)
+        }} else {{
+            DefaultMediaSourceFactory(dsFactory).createMediaSource(mediaItem)
+        }}
+
         var transientRetries = 0
+
         player = ExoPlayer.Builder(this, renderersFactory)
             .setBandwidthMeter(bandwidthMeter)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
             .build().apply {{
                 playerView.player = this
                 setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
@@ -610,7 +638,7 @@ class CablePlayerActivity : Activity() {{
                         }}
                     }}
                 }})
-                setMediaItem(mediaItemBuilder.build())
+                setMediaSource(mediaSource)
                 prepare()
                 playWhenReady = true
             }}
@@ -859,5 +887,15 @@ if "CablePlayerActivity" not in manifest_txt:
 """
     manifest_txt = manifest_txt.replace("</application>", activity_tag + "    </application>")
     manifest_path.write_text(manifest_txt, encoding="utf-8")
+
+main_act_path = pkg_dir / "MainActivity.kt"
+if main_act_path.exists():
+    m_txt = main_act_path.read_text(encoding="utf-8")
+    if "onStartPressed()" in m_txt and "AUTO_START_ADDED" not in m_txt:
+        m_txt = m_txt.replace(
+            "RepoManager.loadSavedRepos()",
+            "RepoManager.loadSavedRepos()\n        onStartPressed() // AUTO_START_ADDED"
+        )
+        main_act_path.write_text(m_txt, encoding="utf-8")
 
 print("Successfully injected CablePlayerActivity into", pkg)
