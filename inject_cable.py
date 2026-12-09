@@ -555,7 +555,7 @@ player = null
 }}
 """
 
-Auto-fix any  angle brackets stripped by mobile browser paste
+# Auto-fix any  angle brackets stripped by mobile browser paste
 
 fixes = [
 ("val allChannels = mutableListOf()", "val allChannels = mutableListOf()"),
