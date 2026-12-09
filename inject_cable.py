@@ -1,4 +1,3 @@
-import base64
 from pathlib import Path
 
 root = Path(".")
@@ -70,6 +69,7 @@ import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -88,6 +88,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
+import java.util.ArrayList
+import java.util.HashMap
+import java.util.HashSet
 import java.util.concurrent.TimeUnit
 
 data class CableChannel(
@@ -99,7 +102,15 @@ data class CableChannel(
 
 data class StreamCandidate(
     val url: String,
-    val headers: Map<String, String>
+    val headers: HashMap<String, String>,
+    val drmLicenseUrl: String = ""
+)
+
+data class CatMeta(
+    val id: String,
+    val name: String,
+    val type: String,
+    val genres: ArrayList<String>
 )
 
 class CablePlayerActivity : Activity() {{
@@ -108,9 +119,12 @@ class CablePlayerActivity : Activity() {{
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val okHttp = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
         .build()
 
     private lateinit var playerView: PlayerView
@@ -126,9 +140,9 @@ class CablePlayerActivity : Activity() {{
     private var activeDialog: AlertDialog? = null
     private var lastBackPressMs: Long = 0L
 
-    private val allChannels = mutableListOf<CableChannel>()
-    private var filteredChannels = listOf<CableChannel>()
-    private val groupNames = mutableListOf<String>()
+    private val allChannels = ArrayList<CableChannel>()
+    private var filteredChannels = ArrayList<CableChannel>()
+    private val groupNames = ArrayList<String>()
     private var selectedGroupIndex = 0
     private var currentChannelIndex = 0
 
@@ -164,7 +178,6 @@ class CablePlayerActivity : Activity() {{
             isFocusable = true
             isFocusableInTouchMode = true
         }}
-
         playerView = PlayerView(this).apply {{
             useController = false
             setBackgroundColor(Color.BLACK)
@@ -283,478 +296,552 @@ class CablePlayerActivity : Activity() {{
             setBackgroundColor(Color.parseColor("#CC141414"))
             setTextColor(Color.WHITE)
             textSize = 18f
-typeface = Typeface.DEFAULT_BOLD
-gravity = Gravity.CENTER
-setPadding(48, 28, 48, 28)
-visibility = View.GONE
-}}
-val centerParams = FrameLayout.LayoutParams(
-FrameLayout.LayoutParams.WRAP_CONTENT,
-FrameLayout.LayoutParams.WRAP_CONTENT,
-Gravity.CENTER
-)
-root.addView(centerAlertView, centerParams)
-playerView.setOnClickListener {{
-if (drawerOverlay.visibility == View.VISIBLE) closeDrawer() else openDrawer()
-}}
-setContentView(root)
-loadCachedChannels()
-if (allChannels.isEmpty()) {{
-showBridgeSyncDialog()
-}} else {{
-refreshDrawerAdapters()
-val savedIdx = getSharedPreferences("cable_player_prefs", MODE_PRIVATE)
-.getInt("last_channel_idx", 0)
-.coerceIn(0, allChannels.lastIndex)
-playChannelByGlobalIndex(savedIdx)
-}}
-}}
-private fun ensureServerRunning() {{
-    try {{
-        if (com.cncverse.stremiobridge.plugin.GlobalPluginManager.loader == null) {{
-            com.cncverse.stremiobridge.plugin.GlobalPluginManager.loader =
-                com.cncverse.stremiobridge.plugin.PluginLoader(applicationContext)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(48, 28, 48, 28)
+            visibility = View.GONE
         }}
-        val intent = Intent(this, StremioForegroundService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-            startForegroundService(intent)
+        val centerParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER
+        )
+        root.addView(centerAlertView, centerParams)
+
+        playerView.setOnClickListener {{
+            if (drawerOverlay.visibility == View.VISIBLE) closeDrawer() else openDrawer()
+        }}
+
+        setContentView(root)
+        loadCachedChannels()
+        if (allChannels.isEmpty()) {{
+            showBridgeSyncDialog()
         }} else {{
-            startService(intent)
+            refreshDrawerAdapters()
+            val savedIdx = getSharedPreferences("cable_player_prefs", MODE_PRIVATE)
+                .getInt("last_channel_idx", 0)
+                .coerceIn(0, allChannels.lastIndex)
+            playChannelByGlobalIndex(savedIdx)
         }}
-    }} catch (_: Throwable) {{}}
-}}
-
-private fun openBridgeManager() {{
-try {{
-startActivity(Intent(this, MainActivity::class.java))
-}} catch (_: Throwable) {{}}
-}}
-private fun releasePlayerSafely() {{
-try {{
-playerView.player = null
-player?.stop()
-player?.clearMediaItems()
-player?.release()
-}} catch (_: Throwable) {{}}
-player = null
-}}
-private fun refreshDrawerAdapters() {{
-groupNames.clear()
-groupNames.add("All Channels (${{allChannels.size}})")
-groupNames.addAll(allChannels.map {{ it.group }}.distinct())
-groupListView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_activated_1, groupNames)
-selectedGroupIndex = 0
-updateChannelColumn(groupNames.first())
-}}
-private fun updateChannelColumn(groupLabel: String) {{
-filteredChannels = if (selectedGroupIndex == 0) allChannels else allChannels.filter {{ it.group == groupLabel }}
-val labels = filteredChannels.map {{ "${{it.number}}   ${{it.name}}" }}
-channelListView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-}}
-private fun openDrawer() {{
-if (allChannels.isEmpty()) {{ showBridgeSyncDialog(); return }}
-infoBanner.visibility = View.GONE
-drawerOverlay.visibility = View.VISIBLE
-val activeCh = allChannels.getOrNull(currentChannelIndex)
-val pos = if (activeCh != null) filteredChannels.indexOfFirst {{ it.number == activeCh.number }}.coerceAtLeast(0) else 0
-channelListView.setSelection(pos)
-channelListView.requestFocus()
-}}
-private fun closeDrawer() {{ drawerOverlay.visibility = View.GONE }}
-override fun dispatchKeyEvent(event: KeyEvent): Boolean {{
-if (event.action == KeyEvent.ACTION_DOWN) {{
-val code = event.keyCode
-if (code == KeyEvent.KEYCODE_BACK) {{
-if (drawerOverlay.visibility == View.VISIBLE) {{
-closeDrawer()
-}} else {{
-val now = System.currentTimeMillis()
-if (now - lastBackPressMs < 2000L) {{
-finish()
-}} else {{
-lastBackPressMs = now
-Toast.makeText(this, "Press Back again to exit", Toast.LENGTH_SHORT).show()
-}}
-}}
-return true
-}}
-if (drawerOverlay.visibility == View.VISIBLE) {{
-return super.dispatchKeyEvent(event)
-}}
-when (code) {{
-KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_GUIDE -> {{ openDrawer(); return true }}
-KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS -> {{ showBridgeSyncDialog(); return true }}
-KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {{
-if (allChannels.isNotEmpty()) playChannelByGlobalIndex((currentChannelIndex + 1) % allChannels.size)
-return true
-}}
-KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {{
-if (allChannels.isNotEmpty()) {{
-val prev = if (currentChannelIndex - 1 < 0) allChannels.lastIndex else currentChannelIndex - 1
-playChannelByGlobalIndex(prev)
-}}
-return true
-}}
-in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {{ handleDigitInput(code - KeyEvent.KEYCODE_0); return true }}
-}}
-}}
-return super.dispatchKeyEvent(event)
-}}
-private fun handleDigitInput(digit: Int) {{
-if (digitBuffer.length < 5) digitBuffer += digit.toString()
-numPadView.text = "CH $digitBuffer"
-numPadView.visibility = View.VISIBLE
-mainHandler.removeCallbacks(commitDigitsRunnable)
-mainHandler.postDelayed(commitDigitsRunnable, 1600)
-}}
-private fun showInfoBanner(ch: CableChannel, status: String = "") {{
-val suffix = if (status.isNotEmpty()) "  -  $status" else ""
-infoBanner.text = "${{ch.number}}   ${{ch.name}}\\n[${{ch.group}}]$suffix"
-infoBanner.visibility = View.VISIBLE
-mainHandler.removeCallbacks(hideBannerRunnable)
-mainHandler.postDelayed(hideBannerRunnable, 4000)
-}}
-private fun playChannelByGlobalIndex(index: Int) {{
-val ch = allChannels.getOrNull(index) ?: return
-currentChannelIndex = index
-getSharedPreferences("cable_player_prefs", MODE_PRIVATE).edit().putInt("last_channel_idx", index).apply()
-val myToken = ++tuneToken
-releasePlayerSafely()
-centerAlertView.visibility = View.GONE
-showInfoBanner(ch, "Tuning...")
-Thread {{
-try {{
-val req = Request.Builder().url(ch.streamApi).build()
-val json = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
-if (myToken != tuneToken) return@Thread
-val streams = json.optJSONArray("streams")
-val candidates = mutableListOf<StreamCandidate>()
-if (streams != null) {{
-for (i in 0 until streams.length()) {{
-val s = streams.getJSONObject(i)
-val url = s.optString("url").trim()
-if (!url.startsWith("http")) continue
-val headersMap = mutableMapOf<String, String>()
-val reqHeaders = s.optJSONObject("behaviorHints")?.optJSONObject("proxyHeaders")?.optJSONObject("request")
-?: s.optJSONObject("headers")
-reqHeaders?.keys()?.forEach {{ k -> headersMap[k] = reqHeaders.getString(k) }}
-candidates.add(StreamCandidate(url, headersMap))
-}}
-}}
-mainHandler.post {{
-if (myToken != tuneToken || isFinishing || isDestroyed) return@post
-if (candidates.isEmpty()) {{
-showInfoBanner(ch, "No active stream")
-centerAlertView.text = "Stream Unavailable"
-centerAlertView.visibility = View.VISIBLE
-}} else {{
-startExoCandidate(ch, candidates, 0, myToken)
-}}
-}}
-}} catch (_: Throwable) {{
-mainHandler.post {{
-if (myToken == tuneToken && !isFinishing && !isDestroyed) {{
-showInfoBanner(ch, "Start server in Repos & Plugins")
-centerAlertView.text = "Stream Unavailable\\nStart Internal Server"
-centerAlertView.visibility = View.VISIBLE
-}}
-}}
-}}
-}}.start()
-}}
-private fun startExoCandidate(ch: CableChannel, candidates: List<StreamCandidate>, candIdx: Int, token: Int) {{
-    if (token != tuneToken || isFinishing || isDestroyed) return
-    val cand = candidates.getOrNull(candIdx) ?: run {{
-        showInfoBanner(ch, "Stream unavailable")
-        centerAlertView.text = "Stream Unavailable"
-        centerAlertView.visibility = View.VISIBLE
-        return
     }}
 
-    releasePlayerSafely()
-
-    val bandwidthMeter = DefaultBandwidthMeter.Builder(this).build()
-
-    val trackSelector = DefaultTrackSelector(
-        this,
-        AdaptiveTrackSelection.Factory(
-            6000,
-            15000,
-            15000,
-            0.70f
-        )
-    ).apply {{
-        setParameters(
-            buildUponParameters()
-                .setMaxVideoSize(1920, 1080)
-                .setAllowVideoMixedMimeTypeAdaptiveness(true)
-                .setAllowAudioMixedMimeTypeAdaptiveness(true)
-                .setForceHighestSupportedBitrate(false)
-        )
+    private fun ensureServerRunning() {{
+        try {{
+            if (com.cncverse.stremiobridge.plugin.GlobalPluginManager.loader == null) {{
+                com.cncverse.stremiobridge.plugin.GlobalPluginManager.loader =
+                    com.cncverse.stremiobridge.plugin.PluginLoader(applicationContext)
+            }}
+            val intent = Intent(this, StremioForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                startForegroundService(intent)
+            }} else {{
+                startService(intent)
+            }}
+        }} catch (_: Throwable) {{}}
     }}
 
-    val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(
-            4000,
-            10000,
-            1500,
-            2500
-        )
-        .setTargetBufferBytes(8 * 1024 * 1024)
-        .setPrioritizeTimeOverSizeThresholds(true)
-        .build()
+    private fun openBridgeManager() {{
+        try {{
+            startActivity(Intent(this, MainActivity::class.java))
+        }} catch (_: Throwable) {{}}
+    }}
 
-    val renderersFactory = DefaultRenderersFactory(this)
-        .setEnableDecoderFallback(true)
-        .setAllowedVideoJoiningTimeMs(5000)
+    private fun releasePlayerSafely() {{
+        try {{
+            playerView.player = null
+            player?.stop()
+            player?.clearMediaItems()
+            player?.release()
+        }} catch (_: Throwable) {{}}
+        player = null
+    }}
 
-    val dsFactory = OkHttpDataSource.Factory(okHttp)
-        .setDefaultRequestProperties(cand.headers)
-        .setTransferListener(bandwidthMeter)
+    private fun refreshDrawerAdapters() {{
+        groupNames.clear()
+        groupNames.add("All Channels (${{allChannels.size}})")
+        groupNames.addAll(allChannels.map {{ it.group }}.distinct())
+        groupListView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_activated_1, groupNames)
+        selectedGroupIndex = 0
+        updateChannelColumn(groupNames.first())
+    }}
 
-    var transientRetries = 0
+    private fun updateChannelColumn(groupLabel: String) {{
+        filteredChannels.clear()
+        if (selectedGroupIndex == 0) {{
+            filteredChannels.addAll(allChannels)
+        }} else {{
+            filteredChannels.addAll(allChannels.filter {{ it.group == groupLabel }})
+        }}
+        val labels = filteredChannels.map {{ "${{it.number}}   ${{it.name}}" }}
+        channelListView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+    }}
+    private fun openDrawer() {{
+        if (allChannels.isEmpty()) {{ showBridgeSyncDialog(); return }}
+        infoBanner.visibility = View.GONE
+        drawerOverlay.visibility = View.VISIBLE
+        val activeCh = allChannels.getOrNull(currentChannelIndex)
+        val pos = if (activeCh != null) filteredChannels.indexOfFirst {{ it.number == activeCh.number }}.coerceAtLeast(0) else 0
+        channelListView.setSelection(pos)
+        channelListView.requestFocus()
+    }}
 
-    player = ExoPlayer.Builder(this, renderersFactory)
-        .setBandwidthMeter(bandwidthMeter)
-        .setTrackSelector(trackSelector)
-        .setLoadControl(loadControl)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
-        .build().apply {{
-            playerView.player = this
-            setVideoScalingMode(androidx.media3.common.C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-            addListener(object : Player.Listener {{
-                override fun onPlaybackStateChanged(state: Int) {{
-                    if (token != tuneToken || isFinishing || isDestroyed) return
-                    if (state == Player.STATE_READY) {{
-                        transientRetries = 0
-                        centerAlertView.visibility = View.GONE
-                        val height = videoFormat?.height ?: 0
-                        val resLabel = if (height > 0) "LIVE • ${{height}}p" else "LIVE"
-                        showInfoBanner(ch, resLabel)
-                    }}
-                }}
+    private fun closeDrawer() {{ drawerOverlay.visibility = View.GONE }}
 
-                override fun onPlayerError(error: PlaybackException) {{
-                    if (token != tuneToken || isFinishing || isDestroyed) return
-                    val isNetworkDrop =
-                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
-                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
-                    if (isNetworkDrop && transientRetries < 2) {{
-                        transientRetries++
-                        showInfoBanner(ch, "Rebuffering ($transientRetries/2)...")
-                        mainHandler.postDelayed({{
-                            if (token == tuneToken && !isFinishing && !isDestroyed) {{
-                                prepare()
-                                playWhenReady = true
-                            }}
-                        }}, 1200)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {{
+        if (event.action == KeyEvent.ACTION_DOWN) {{
+            val code = event.keyCode
+            if (code == KeyEvent.KEYCODE_BACK) {{
+                if (drawerOverlay.visibility == View.VISIBLE) {{
+                    closeDrawer()
+                }} else {{
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackPressMs < 2000L) {{
+                        finish()
                     }} else {{
-                        startExoCandidate(ch, candidates, candIdx + 1, token)
+                        lastBackPressMs = now
+                        Toast.makeText(this, "Press Back again to exit", Toast.LENGTH_SHORT).show()
                     }}
                 }}
-            }})
-            setMediaItem(MediaItem.fromUri(cand.url))
-            prepare()
-            playWhenReady = true
+                return true
+            }}
+            if (drawerOverlay.visibility == View.VISIBLE) {{
+                return super.dispatchKeyEvent(event)
+            }}
+            when (code) {{
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_GUIDE -> {{ openDrawer(); return true }}
+                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS -> {{ showBridgeSyncDialog(); return true }}
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {{
+                    if (allChannels.isNotEmpty()) playChannelByGlobalIndex((currentChannelIndex + 1) % allChannels.size)
+                    return true
+                }}
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {{
+                    if (allChannels.isNotEmpty()) {{
+                        val prev = if (currentChannelIndex - 1 < 0) allChannels.lastIndex else currentChannelIndex - 1
+                        playChannelByGlobalIndex(prev)
+                    }}
+                    return true
+                }}
+                in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {{ handleDigitInput(code - KeyEvent.KEYCODE_0); return true }}
+            }}
         }}
-}}
+        return super.dispatchKeyEvent(event)
+    }}
 
-private fun showBridgeSyncDialog() {{
-if (isFinishing || isDestroyed) return
-activeDialog?.dismiss()
-val repoBtn = Button(this).apply {{ text = "Open Repos & Start Internal Server" }}
-val fetchBtn = Button(this).apply {{ text = "1. Load Installed Plugins" }}
-val statusView = TextView(this).apply {{
-text = "First add repos and start the server, then tap Load Installed Plugins."
-setPadding(0, 10, 0, 10)
-}}
-val checkContainer = LinearLayout(this).apply {{ orientation = LinearLayout.VERTICAL }}
-val saveBtn = Button(this).apply {{
-text = "2. Save & Watch Live TV"
-isEnabled = false
-}}
-val box = LinearLayout(this).apply {{
-orientation = LinearLayout.VERTICAL
-setPadding(48, 36, 48, 36)
-addView(repoBtn)
-addView(fetchBtn)
-addView(statusView)
-addView(checkContainer)
-addView(saveBtn)
-}}
-val dialog = AlertDialog.Builder(this)
-.setTitle("CNCVerse Cable TV Setup")
-.setView(ScrollView(this).apply {{ addView(box) }})
-.create()
-activeDialog = dialog
-repoBtn.setOnClickListener {{
-dialog.dismiss()
-openBridgeManager()
-}}
-data class CatMeta(val id: String, val name: String, val type: String, val genres: List<String>)
-val foundCats = mutableListOf<Pair<CatMeta, CheckBox>>()
-fetchBtn.setOnClickListener {{
-fetchBtn.isEnabled = false
-statusView.text = "Reading internal plugins..."
-checkContainer.removeAllViews()
-foundCats.clear()
-Thread {{
-try {{
-val req = Request.Builder().url("$bridgeBase/manifest.json").build()
-val manifest = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
-val arr = manifest.optJSONArray("catalogs") ?: JSONArray()
-val parsed = mutableListOf<CatMeta>()
-for (i in 0 until arr.length()) {{
-val c = arr.getJSONObject(i)
-val id = c.optString("id")
-val name = c.optString("name", id)
-val type = c.optString("type", "tv")
-val genres = mutableListOf<String>()
-val extras = c.optJSONArray("extra")
-if (extras != null) {{
-for (e in 0 until extras.length()) {{
-val ex = extras.getJSONObject(e)
-if (ex.optString("name") == "genre") {{
-val opts = ex.optJSONArray("options") ?: continue
-for (g in 0 until opts.length()) genres.add(opts.getString(g))
-}}
-}}
-}}
-if (id.isNotEmpty()) parsed.add(CatMeta(id, name, type, genres))
-}}
-runOnUiThread {{
-if (isFinishing || isDestroyed) return@runOnUiThread
-fetchBtn.isEnabled = true
-if (parsed.isEmpty()) {{
-statusView.text = "Server stopped or 0 plugins enabled! Tap Open Repos above first."
-return@runOnUiThread
-}}
-statusView.text = "Select plugins for your Cable TV list"
-val liveWords = listOf("tv", "live", "iptv", "sport", "cric", "tamil", "clown", "playz", "news")
-for (cat in parsed) {{
-val preCheck = liveWords.any {{
-cat.name.contains(it, true) || cat.id.contains(it, true) || cat.type.equals("tv", true)
-}}
-val cb = CheckBox(this).apply {{
-text = "${{cat.name}} (${{cat.genres.size + 1}} groups)"
-isChecked = preCheck
-}}
-checkContainer.addView(cb)
-foundCats.add(cat to cb)
-}}
-if (foundCats.none {{ it.second.isChecked }}) foundCats.forEach {{ it.second.isChecked = true }}
-saveBtn.isEnabled = true
-saveBtn.requestFocus()
-}}
-}} catch (_: Throwable) {{
-runOnUiThread {{
-if (isFinishing || isDestroyed) return@runOnUiThread
-fetchBtn.isEnabled = true
-statusView.text = "Internal server not started yet. Tap Open Repos & Start Server above."
-}}
-}}
-}}.start()
-}}
-saveBtn.setOnClickListener {{
-val chosen = foundCats.filter {{ it.second.isChecked }}.map {{ it.first }}
-if (chosen.isEmpty()) return@setOnClickListener
-saveBtn.isEnabled = false
-fetchBtn.isEnabled = false
-Thread {{
-try {{
-val synced = mutableListOf<CableChannel>()
-val seenIds = mutableSetOf<String>()
-var num = 101
-for (cat in chosen) {{
-val endpoints = mutableListOf<Pair<String, String>>()
-endpoints.add(cat.name to "$bridgeBase/catalog/${{cat.type}}/${{cat.id}}.json")
-for (g in cat.genres) {{
-val enc = URLEncoder.encode(g, "UTF-8").replace("+", "%20")
-endpoints.add("${{cat.name}} - $g" to "$bridgeBase/catalog/${{cat.type}}/${{cat.id}}/genre=$enc.json")
-}}
-for ((groupTitle, url) in endpoints) {{
-runOnUiThread {{
-if (!isFinishing && !isDestroyed) statusView.text = "Loading $groupTitle (${{synced.size}} ch)..."
-}}
-val metas = try {{
-val r = Request.Builder().url(url).build()
-okHttp.newCall(r).execute().use {{ JSONObject(it.body?.string() ?: "{{}}").optJSONArray("metas") }}
-}} catch (_: Throwable) {{ null }} ?: continue
-for (m in 0 until metas.length()) {{
-val item = metas.getJSONObject(m)
-val itemId = item.optString("id")
-if (itemId.isEmpty() || !seenIds.add(itemId)) continue
-val itemType = item.optString("type", cat.type)
-val chName = item.optString("name", "Channel $num")
-val encId = URLEncoder.encode(itemId, "UTF-8").replace("+", "%20")
-synced.add(CableChannel(num++, chName, groupTitle, "$bridgeBase/stream/$itemType/$encId.json"))
-}}
-}}
-}}
-saveChannelsToCache(synced)
-runOnUiThread {{
-if (isFinishing || isDestroyed) return@runOnUiThread
-allChannels.clear()
-allChannels.addAll(synced)
-refreshDrawerAdapters()
-dialog.dismiss()
-if (allChannels.isNotEmpty()) {{
-playChannelByGlobalIndex(0)
-openDrawer()
-}}
-}}
-}} catch (_: Throwable) {{
-runOnUiThread {{
-if (!isFinishing && !isDestroyed) {{
-saveBtn.isEnabled = true
-fetchBtn.isEnabled = true
-statusView.text = "Sync failed. Please try again."
-}}
-}}
-}}
-}}.start()
-}}
-dialog.show()
-}}
-private fun cacheFile(): File = File(filesDir, "merged_cable_channels.json")
-private fun saveChannelsToCache(list: List<CableChannel>) {{
-val arr = JSONArray()
-for (ch in list) {{
-arr.put(JSONObject().apply {{
-put("n", ch.number); put("t", ch.name); put("g", ch.group); put("u", ch.streamApi)
-}})
-}}
-cacheFile().writeText(arr.toString(), Charsets.UTF_8)
-}}
-private fun loadCachedChannels() {{
-allChannels.clear()
-val f = cacheFile()
-if (!f.exists()) return
-try {{
-val arr = JSONArray(f.readText(Charsets.UTF_8))
-for (i in 0 until arr.length()) {{
-val o = arr.getJSONObject(i)
-allChannels.add(CableChannel(o.getInt("n"), o.getString("t"), o.getString("g"), o.getString("u")))
-}}
-}} catch (_: Throwable) {{}}
-}}
-override fun onStop() {{
-super.onStop()
-tuneToken++
-releasePlayerSafely()
-}}
-override fun onDestroy() {{
-activeDialog?.dismiss()
-activeDialog = null
-mainHandler.removeCallbacksAndMessages(null)
-releasePlayerSafely()
-super.onDestroy()
-}}
+    private fun handleDigitInput(digit: Int) {{
+        if (digitBuffer.length < 5) digitBuffer += digit.toString()
+        numPadView.text = "CH $digitBuffer"
+        numPadView.visibility = View.VISIBLE
+        mainHandler.removeCallbacks(commitDigitsRunnable)
+        mainHandler.postDelayed(commitDigitsRunnable, 1600)
+    }}
+
+    private fun showInfoBanner(ch: CableChannel, status: String = "") {{
+        val suffix = if (status.isNotEmpty()) "  -  $status" else ""
+        infoBanner.text = "${{ch.number}}   ${{ch.name}}\\n[${{ch.group}}]$suffix"
+        infoBanner.visibility = View.VISIBLE
+        mainHandler.removeCallbacks(hideBannerRunnable)
+        mainHandler.postDelayed(hideBannerRunnable, 4000)
+    }}
+
+    private fun playChannelByGlobalIndex(index: Int, attempt: Int = 0) {{
+        val ch = allChannels.getOrNull(index) ?: return
+        currentChannelIndex = index
+        getSharedPreferences("cable_player_prefs", MODE_PRIVATE).edit().putInt("last_channel_idx", index).apply()
+
+        val myToken = ++tuneToken
+        releasePlayerSafely()
+        centerAlertView.visibility = View.GONE
+        showInfoBanner(ch, if (attempt == 0) "Tuning..." else "Starting server ($attempt/3)...")
+
+        Thread {{
+            try {{
+                val req = Request.Builder().url(ch.streamApi).build()
+                val json = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
+                if (myToken != tuneToken) return@Thread
+
+                val streams = json.optJSONArray("streams")
+                val candidates = ArrayList<StreamCandidate>()
+                if (streams != null) {{
+                    for (i in 0 until streams.length()) {{
+                        val s = streams.getJSONObject(i)
+                        val url = s.optString("url").trim()
+                        if (!url.startsWith("http")) continue
+                        val headersMap = HashMap<String, String>()
+                        val reqHeaders = s.optJSONObject("behaviorHints")?.optJSONObject("proxyHeaders")?.optJSONObject("request")
+                            ?: s.optJSONObject("headers")
+                        reqHeaders?.keys()?.forEach {{ k -> headersMap[k] = reqHeaders.getString(k) }}
+                        val drmUrl = s.optString("drmLicenseUrl")
+                            .ifEmpty {{ s.optJSONObject("drm")?.optString("licenseUrl") ?: "" }}
+                            .ifEmpty {{ s.optJSONObject("behaviorHints")?.optString("drmLicenseUrl") ?: "" }}
+                        candidates.add(StreamCandidate(url, headersMap, drmUrl))
+                    }}
+                }}
+
+                mainHandler.post {{
+                    if (myToken != tuneToken || isFinishing || isDestroyed) return@post
+                    if (candidates.isEmpty()) {{
+                        showInfoBanner(ch, "No active stream")
+                        centerAlertView.text = "Stream Unavailable"
+                        centerAlertView.visibility = View.VISIBLE
+                    }} else {{
+                        startExoCandidate(ch, candidates, 0, myToken)
+                    }}
+                }}
+            }} catch (_: Throwable) {{
+                mainHandler.post {{
+                    if (myToken == tuneToken && !isFinishing && !isDestroyed) {{
+                        if (attempt < 3) {{
+                            mainHandler.postDelayed({{
+                                if (myToken == tuneToken) playChannelByGlobalIndex(index, attempt + 1)
+                            }}, 2500)
+                        }} else {{
+                            showInfoBanner(ch, "Start server in Repos & Plugins")
+                            centerAlertView.text = "Stream Unavailable\\nStart Internal Server"
+                            centerAlertView.visibility = View.VISIBLE
+                        }}
+                    }}
+                }}
+            }}
+        }}.start()
+    }}
+
+    private fun startExoCandidate(ch: CableChannel, candidates: ArrayList<StreamCandidate>, candIdx: Int, token: Int) {{
+        if (token != tuneToken || isFinishing || isDestroyed) return
+        val cand = candidates.getOrNull(candIdx) ?: run {{
+            showInfoBanner(ch, "Stream unavailable")
+            centerAlertView.text = "Stream Unavailable"
+            centerAlertView.visibility = View.VISIBLE
+            return
+        }}
+
+        releasePlayerSafely()
+
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(this).build()
+
+        val trackSelector = DefaultTrackSelector(
+            this,
+            AdaptiveTrackSelection.Factory(
+                15000,
+                30000,
+                30000,
+                0.70f
+            )
+        ).apply {{
+            setParameters(
+                buildUponParameters()
+                    .setMaxVideoSize(1920, 1080)
+                    .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                    .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                    .setForceHighestSupportedBitrate(false)
+            )
+        }}
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                5000,
+                12000,
+                2000,
+                3500
+            )
+            .setTargetBufferBytes(10 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+            .setAllowedVideoJoiningTimeMs(5000)
+
+        val reqHeaders = LinkedHashMap<String, String>(cand.headers)
+        if (!reqHeaders.containsKey("User-Agent")) {{
+            reqHeaders["User-Agent"] = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
+        }}
+
+        val dsFactory = OkHttpDataSource.Factory(okHttp)
+            .setDefaultRequestProperties(reqHeaders)
+            .setTransferListener(bandwidthMeter)
+
+        val mediaItemBuilder = MediaItem.Builder().setUri(cand.url)
+        if (cand.drmLicenseUrl.startsWith("http")) {{
+            mediaItemBuilder.setDrmConfiguration(
+                MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
+                    .setLicenseUri(cand.drmLicenseUrl)
+                    .setLicenseRequestHeaders(reqHeaders)
+                    .build()
+            )
+        }}
+
+        var transientRetries = 0
+        player = ExoPlayer.Builder(this, renderersFactory)
+            .setBandwidthMeter(bandwidthMeter)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
+            .build().apply {{
+                playerView.player = this
+                setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+                addListener(object : Player.Listener {{
+                    override fun onPlaybackStateChanged(state: Int) {{
+                        if (token != tuneToken || isFinishing || isDestroyed) return
+                        if (state == Player.STATE_READY) {{
+                            transientRetries = 0
+                            centerAlertView.visibility = View.GONE
+                            val height = videoFormat?.height ?: 0
+                            val resLabel = if (height > 0) "LIVE • ${{height}}p" else "LIVE"
+                            showInfoBanner(ch, resLabel)
+                        }}
+                    }}
+
+                    override fun onPlayerError(error: PlaybackException) {{
+                        if (token != tuneToken || isFinishing || isDestroyed) return
+                        val isNetworkDrop =
+                            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                        mainHandler.post {{
+                            if (token != tuneToken || isFinishing || isDestroyed) return@post
+                            if (isNetworkDrop && transientRetries < 2) {{
+                                transientRetries++
+                                showInfoBanner(ch, "Rebuffering ($transientRetries/2)...")
+                                player?.prepare()
+                                player?.playWhenReady = true
+                            }} else {{
+                                startExoCandidate(ch, candidates, candIdx + 1, token)
+                            }}
+                        }}
+                    }}
+                }})
+                setMediaItem(mediaItemBuilder.build())
+                prepare()
+                playWhenReady = true
+            }}
+    }}
+
+    private fun showBridgeSyncDialog() {{
+        if (isFinishing || isDestroyed) return
+        activeDialog?.dismiss()
+
+        val repoBtn = Button(this).apply {{ text = "Open Repos & Start Internal Server" }}
+        val fetchBtn = Button(this).apply {{ text = "1. Load Installed Plugins" }}
+        val statusView = TextView(this).apply {{
+            text = "First add repos and start the server, then tap Load Installed Plugins."
+            setPadding(0, 10, 0, 10)
+        }}
+        val checkContainer = LinearLayout(this).apply {{ orientation = LinearLayout.VERTICAL }}
+        val saveBtn = Button(this).apply {{
+            text = "2. Save & Watch Live TV"
+            isEnabled = false
+        }}
+
+        val box = LinearLayout(this).apply {{
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 36, 48, 36)
+            addView(repoBtn)
+            addView(fetchBtn)
+            addView(statusView)
+            addView(checkContainer)
+            addView(saveBtn)
+        }}
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("CNCVerse Cable TV Setup")
+            .setView(ScrollView(this).apply {{ addView(box) }})
+            .create()
+        activeDialog = dialog
+
+        repoBtn.setOnClickListener {{
+            dialog.dismiss()
+            openBridgeManager()
+        }}
+
+        val foundCats = ArrayList<CatMeta>()
+        val foundBoxes = ArrayList<CheckBox>()
+
+        fetchBtn.setOnClickListener {{
+            fetchBtn.isEnabled = false
+            statusView.text = "Reading internal plugins..."
+            checkContainer.removeAllViews()
+            foundCats.clear()
+            foundBoxes.clear()
+
+            Thread {{
+                try {{
+                    val req = Request.Builder().url("$bridgeBase/manifest.json").build()
+                    val manifest = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
+                    val arr = manifest.optJSONArray("catalogs") ?: JSONArray()
+                    val parsed = ArrayList<CatMeta>()
+                    for (i in 0 until arr.length()) {{
+                        val c = arr.getJSONObject(i)
+                        val id = c.optString("id")
+                        val name = c.optString("name", id)
+                        val type = c.optString("type", "tv")
+                        val genres = ArrayList<String>()
+                        val extras = c.optJSONArray("extra")
+                        if (extras != null) {{
+                            for (e in 0 until extras.length()) {{
+                                val ex = extras.getJSONObject(e)
+                                if (ex.optString("name") == "genre") {{
+                                    val opts = ex.optJSONArray("options") ?: continue
+                                    for (g in 0 until opts.length()) genres.add(opts.getString(g))
+                                }}
+                            }}
+                        }}
+                        if (id.isNotEmpty()) parsed.add(CatMeta(id, name, type, genres))
+                    }}
+                    runOnUiThread {{
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        fetchBtn.isEnabled = true
+                        if (parsed.isEmpty()) {{
+                            statusView.text = "Server stopped or 0 plugins enabled! Tap Open Repos above first."
+                            return@runOnUiThread
+                        }}
+                        statusView.text = "Select plugins for your Cable TV list"
+                        val liveWords = listOf("tv", "live", "iptv", "sport", "cric", "tamil", "sun", "clown", "playz", "news")
+                        for (cat in parsed) {{
+                            val preCheck = liveWords.any {{
+                                cat.name.contains(it, true) || cat.id.contains(it, true) || cat.type.equals("tv", true)
+                            }}
+                            val cb = CheckBox(this).apply {{
+                                text = "${{cat.name}} (${{cat.genres.size + 1}} groups)"
+                                isChecked = preCheck
+                            }}
+                            checkContainer.addView(cb)
+                            foundCats.add(cat)
+                            foundBoxes.add(cb)
+                        }}
+                        if (foundBoxes.none {{ it.isChecked }}) foundBoxes.forEach {{ it.isChecked = true }}
+                        saveBtn.isEnabled = true
+                        saveBtn.requestFocus()
+                    }}
+                }} catch (_: Throwable) {{
+                    runOnUiThread {{
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        fetchBtn.isEnabled = true
+                        statusView.text = "Internal server not started yet. Tap Open Repos & Start Server above."
+                    }}
+                }}
+            }}.start()
+        }}
+
+        saveBtn.setOnClickListener {{
+            val chosen = ArrayList<CatMeta>()
+            for (idx in foundCats.indices) {{
+                if (foundBoxes[idx].isChecked) chosen.add(foundCats[idx])
+            }}
+            if (chosen.isEmpty()) return@setOnClickListener
+            saveBtn.isEnabled = false
+            fetchBtn.isEnabled = false
+
+            Thread {{
+                try {{
+                    val synced = ArrayList<CableChannel>()
+                    val seenIds = HashSet<String>()
+                    var num = 101
+
+                    for (cat in chosen) {{
+                        val groupTitles = ArrayList<String>()
+                        val groupUrls = ArrayList<String>()
+                        groupTitles.add(cat.name)
+                        groupUrls.add("$bridgeBase/catalog/${{cat.type}}/${{cat.id}}.json")
+
+                        for (g in cat.genres) {{
+                            val enc = URLEncoder.encode(g, "UTF-8").replace("+", "%20")
+                            groupTitles.add("${{cat.name}} - $g")
+                            groupUrls.add("$bridgeBase/catalog/${{cat.type}}/${{cat.id}}/genre=$enc.json")
+                        }}
+
+                        for (uIdx in groupUrls.indices) {{
+                            val groupTitle = groupTitles[uIdx]
+                            val url = groupUrls[uIdx]
+                            runOnUiThread {{
+                                if (!isFinishing && !isDestroyed) statusView.text = "Loading $groupTitle (${{synced.size}} ch)..."
+                            }}
+                            val metas = try {{
+                                val r = Request.Builder().url(url).build()
+                                okHttp.newCall(r).execute().use {{ JSONObject(it.body?.string() ?: "{{}}").optJSONArray("metas") }}
+                            }} catch (_: Throwable) {{ null }} ?: continue
+
+                            for (m in 0 until metas.length()) {{
+                                val item = metas.getJSONObject(m)
+                                val itemId = item.optString("id")
+                                if (itemId.isEmpty() || !seenIds.add(itemId)) continue
+                                val itemType = item.optString("type", cat.type)
+                                val chName = item.optString("name", "Channel $num")
+                                val encId = URLEncoder.encode(itemId, "UTF-8").replace("+", "%20")
+                                synced.add(CableChannel(num++, chName, groupTitle, "$bridgeBase/stream/$itemType/$encId.json"))
+                            }}
+                        }}
+                    }}
+
+                    saveChannelsToCache(synced)
+                    runOnUiThread {{
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        allChannels.clear()
+                        allChannels.addAll(synced)
+                        refreshDrawerAdapters()
+                        dialog.dismiss()
+                        if (allChannels.isNotEmpty()) {{
+                            playChannelByGlobalIndex(0)
+                            openDrawer()
+                        }}
+                    }}
+                }} catch (_: Throwable) {{
+                    runOnUiThread {{
+                        if (!isFinishing && !isDestroyed) {{
+                            saveBtn.isEnabled = true
+                            fetchBtn.isEnabled = true
+                            statusView.text = "Sync failed. Please try again."
+                        }}
+                    }}
+                }}
+            }}.start()
+        }}
+
+        dialog.show()
+    }}
+
+    private fun cacheFile(): File = File(filesDir, "merged_cable_channels.json")
+
+    private fun saveChannelsToCache(list: ArrayList<CableChannel>) {{
+        val arr = JSONArray()
+        for (ch in list) {{
+            arr.put(JSONObject().apply {{
+                put("n", ch.number); put("t", ch.name); put("g", ch.group); put("u", ch.streamApi)
+            }})
+        }}
+        cacheFile().writeText(arr.toString(), Charsets.UTF_8)
+    }}
+
+    private fun loadCachedChannels() {{
+        allChannels.clear()
+        val f = cacheFile()
+        if (!f.exists()) return
+        try {{
+            val arr = JSONArray(f.readText(Charsets.UTF_8))
+            for (i in 0 until arr.length()) {{
+                val o = arr.getJSONObject(i)
+                allChannels.add(CableChannel(o.getInt("n"), o.getString("t"), o.getString("g"), o.getString("u")))
+            }}
+        }} catch (_: Throwable) {{}}
+    }}
+
+    override fun onStop() {{
+        super.onStop()
+        tuneToken++
+        releasePlayerSafely()
+    }}
+
+    override fun onDestroy() {{
+        activeDialog?.dismiss()
+        activeDialog = null
+        mainHandler.removeCallbacksAndMessages(null)
+        releasePlayerSafely()
+        super.onDestroy()
+    }}
 }}
 """
+
 (pkg_dir / "CablePlayerActivity.kt").write_text(cable_code, encoding="utf-8")
+
 if "CablePlayerActivity" not in manifest_txt:
     activity_tag = """
         <activity
