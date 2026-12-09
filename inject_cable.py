@@ -2,21 +2,26 @@ import base64
 import pathlib
 import re
 
-manifest_path = pathlib.Path("app/src/main/AndroidManifest.xml")
-manifest_txt = manifest_path.read_text(encoding="utf-8")
+manifests = [p for p in pathlib.Path(".").rglob("AndroidManifest.xml") if "build" not in p.parts]
+if not manifests:
+    raise RuntimeError("No AndroidManifest.xml found in repo: " + str([str(p) for p in pathlib.Path(".").iterdir()]))
 
-gradle_app = pathlib.Path("app/build.gradle.kts")
+manifest_path = sorted(manifests, key=lambda p: len(p.parts))[0]
+manifest_txt = manifest_path.read_text(encoding="utf-8")
+module_dir = manifest_path.parents[2]
+
+gradle_app = module_dir / "build.gradle.kts"
 if not gradle_app.exists():
-    gradle_app = pathlib.Path("app/build.gradle")
+    gradle_app = module_dir / "build.gradle"
 gradle_txt = gradle_app.read_text(encoding="utf-8")
 
 ns_match = re.search(r'namespace\s*=?\s*["\']([^"\']+)["\']', gradle_txt)
 pkg_match = re.search(r'package\s*=\s*["\']([^"\']+)["\']', manifest_txt)
 pkg = ns_match.group(1) if ns_match else (pkg_match.group(1) if pkg_match else "com.nivincnc.bridge")
 
-pkg_dir = pathlib.Path("app/src/main/java") / pkg.replace(".", "/")
+pkg_dir = module_dir / "src/main/java" / pkg.replace(".", "/")
 if not pkg_dir.exists():
-    pkg_dir = pathlib.Path("app/src/main/kotlin") / pkg.replace(".", "/")
+    pkg_dir = module_dir / "src/main/kotlin" / pkg.replace(".", "/")
 pkg_dir.mkdir(parents=True, exist_ok=True)
 
 deps_to_add = [
