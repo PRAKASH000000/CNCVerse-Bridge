@@ -106,6 +106,7 @@ data class CableChannel(
     val name: String,
     val group: String,
     val streamApi: String,
+    val globalIndex: Int,
     val label: String = "$number   $name"
 )
 
@@ -138,10 +139,13 @@ class CablePlayerActivity : Activity() {{
 
     private lateinit var playerView: PlayerView
     private var player: ExoPlayer? = null
+    private var activeHeadersSignature: String = ""
+    private var activeDrmSignature: String = ""
 
     private lateinit var drawerOverlay: LinearLayout
     private lateinit var groupListView: ListView
     private lateinit var channelListView: ListView
+    private var channelAdapter: BaseAdapter? = null
     private lateinit var infoBanner: TextView
     private lateinit var numPadView: TextView
     private lateinit var centerAlertView: TextView
@@ -150,14 +154,17 @@ class CablePlayerActivity : Activity() {{
     private var lastBackPressMs: Long = 0L
 
     private val allChannels = ArrayList<CableChannel>()
-    private var filteredChannels = ArrayList<CableChannel>()
+    private val channelsByGroup = HashMap<String, ArrayList<CableChannel>>()
+    private val channelIndexByNumber = HashMap<Int, Int>()
+    private var displayedChannels = ArrayList<CableChannel>()
     private val groupNames = ArrayList<String>()
+    private val streamCache = HashMap<String, Pair<Long, ArrayList<StreamCandidate>>>()
+
     private var selectedGroupIndex = 0
     private var currentChannelIndex = 0
-
     private var tuneToken = 0
     private var digitBuffer = ""
-
+    private var pendingZapRunnable: Runnable? = null
     private val hideBannerRunnable = Runnable {{
         infoBanner.visibility = View.GONE
     }}
@@ -167,9 +174,9 @@ class CablePlayerActivity : Activity() {{
         digitBuffer = ""
         numPadView.visibility = View.GONE
         if (targetNum != null) {{
-            val idx = allChannels.indexOfFirst {{ it.number == targetNum }}
-            if (idx >= 0) {{
-                playChannelByGlobalIndex(idx)
+            val idx = channelIndexByNumber[targetNum]
+            if (idx != null) {{
+                zapToChannel(idx, immediate = true)
             }} else {{
                 val activeCh = allChannels.getOrNull(currentChannelIndex)
                 if (activeCh != null) showInfoBanner(activeCh, "CH $targetNum not found")
@@ -187,6 +194,7 @@ class CablePlayerActivity : Activity() {{
             isFocusable = true
             isFocusableInTouchMode = true
         }}
+
         playerView = PlayerView(this).apply {{
             useController = false
             setBackgroundColor(Color.BLACK)
@@ -202,6 +210,7 @@ class CablePlayerActivity : Activity() {{
         drawerOverlay = LinearLayout(this).apply {{
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor("#FF101014"))
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             visibility = View.GONE
             setPadding(24, 24, 24, 24)
         }}
@@ -244,16 +253,44 @@ class CablePlayerActivity : Activity() {{
             )
         )
 
+        val density = resources.displayMetrics.density
+        val rowHeight = (52 * density).toInt()
+        val padH = (16 * density).toInt()
+
+        channelAdapter = object : BaseAdapter() {{
+            override fun getCount(): Int = displayedChannels.size
+            override fun getItem(position: Int): Any = displayedChannels[position]
+            override fun getItemId(position: Int): Long = displayedChannels[position].number.toLong()
+            override fun hasStableIds(): Boolean = true
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {{
+                val tv = (convertView as? TextView) ?: TextView(this@CablePlayerActivity).apply {{
+                    layoutParams = AbsListView.LayoutParams(
+                        AbsListView.LayoutParams.MATCH_PARENT,
+                        rowHeight
+                    )
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(padH, 0, padH, 0)
+                    textSize = 17f
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
+                }}
+                tv.text = displayedChannels[position].label
+                return tv
+            }}
+        }}
+
         channelListView = ListView(this).apply {{
             setPadding(16, 16, 24, 16)
             dividerHeight = 1
             isScrollingCacheEnabled = false
             isAnimationCacheEnabled = false
+            adapter = channelAdapter
             setOnItemClickListener {{ _, _, position, _ ->
-                val chosen = filteredChannels.getOrNull(position) ?: return@setOnItemClickListener
-                val globalIdx = allChannels.indexOfFirst {{ it.number == chosen.number }}
+                val chosen = displayedChannels.getOrNull(position) ?: return@setOnItemClickListener
                 closeDrawer()
-                if (globalIdx >= 0) playChannelByGlobalIndex(globalIdx)
+                zapToChannel(chosen.globalIndex, immediate = true)
             }}
         }}
 
@@ -289,7 +326,6 @@ class CablePlayerActivity : Activity() {{
             Gravity.BOTTOM
         ).apply {{ setMargins(60, 0, 60, 48) }}
         root.addView(infoBanner, bannerParams)
-
         numPadView = TextView(this).apply {{
             setBackgroundColor(Color.parseColor("#DD1E88E5"))
             setTextColor(Color.WHITE)
@@ -330,11 +366,12 @@ class CablePlayerActivity : Activity() {{
         if (allChannels.isEmpty()) {{
             showBridgeSyncDialog()
         }} else {{
+            rebuildChannelIndexes()
             refreshDrawerAdapters()
             val savedIdx = getSharedPreferences("cable_player_prefs", MODE_PRIVATE)
                 .getInt("last_channel_idx", 0)
                 .coerceIn(0, allChannels.lastIndex)
-            playChannelByGlobalIndex(savedIdx)
+            zapToChannel(savedIdx, immediate = true)
         }}
     }}
 
@@ -371,51 +408,42 @@ class CablePlayerActivity : Activity() {{
             player?.release()
         }} catch (_: Throwable) {{}}
         player = null
+        activeHeadersSignature = ""
+        activeDrmSignature = ""
     }}
+
+    private fun rebuildChannelIndexes() {{
+        channelsByGroup.clear()
+        channelIndexByNumber.clear()
+        for (i in allChannels.indices) {{
+            val ch = allChannels[i]
+            channelIndexByNumber[ch.number] = i
+            var grpList = channelsByGroup[ch.group]
+            if (grpList == null) {{
+                grpList = ArrayList<CableChannel>()
+                channelsByGroup[ch.group] = grpList
+            }}
+            grpList.add(ch)
+        }}
+    }}
+
     private fun refreshDrawerAdapters() {{
         groupNames.clear()
         groupNames.add("All Channels (${{allChannels.size}})")
-        groupNames.addAll(allChannels.map {{ it.group }}.distinct())
+        groupNames.addAll(channelsByGroup.keys)
         groupListView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_activated_1, groupNames)
         selectedGroupIndex = 0
         updateChannelColumn(groupNames.first())
     }}
 
     private fun updateChannelColumn(groupLabel: String) {{
-        filteredChannels.clear()
-        if (selectedGroupIndex == 0) {{
-            filteredChannels.addAll(allChannels)
+        displayedChannels = if (selectedGroupIndex == 0) {{
+            allChannels
         }} else {{
-            for (ch in allChannels) {{
-                if (ch.group == groupLabel) filteredChannels.add(ch)
-            }}
+            channelsByGroup[groupLabel] ?: ArrayList<CableChannel>()
         }}
-        val density = resources.displayMetrics.density
-        val rowHeight = (52 * density).toInt()
-        val padH = (16 * density).toInt()
-        channelListView.adapter = object : BaseAdapter() {{
-            override fun getCount(): Int = filteredChannels.size
-            override fun getItem(position: Int): Any = filteredChannels[position]
-            override fun getItemId(position: Int): Long = filteredChannels[position].number.toLong()
-            override fun hasStableIds(): Boolean = true
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {{
-                val tv = (convertView as? TextView) ?: TextView(this@CablePlayerActivity).apply {{
-                    layoutParams = AbsListView.LayoutParams(
-                        AbsListView.LayoutParams.MATCH_PARENT,
-                        rowHeight
-                    )
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(padH, 0, padH, 0)
-                    textSize = 17f
-                    setTextColor(Color.WHITE)
-                    maxLines = 1
-                    isSingleLine = true
-                    ellipsize = TextUtils.TruncateAt.END
-                }}
-                tv.text = filteredChannels[position].label
-                return tv
-            }}
-        }}
+        channelAdapter?.notifyDataSetChanged()
+        channelListView.setSelection(0)
     }}
 
     private fun openDrawer() {{
@@ -423,7 +451,7 @@ class CablePlayerActivity : Activity() {{
         infoBanner.visibility = View.GONE
         drawerOverlay.visibility = View.VISIBLE
         val activeCh = allChannels.getOrNull(currentChannelIndex)
-        val pos = if (activeCh != null) filteredChannels.indexOfFirst {{ it.number == activeCh.number }}.coerceAtLeast(0) else 0
+        val pos = if (activeCh != null) displayedChannels.indexOfFirst {{ it.number == activeCh.number }}.coerceAtLeast(0) else 0
         channelListView.setSelection(pos)
         channelListView.requestFocus()
     }}
@@ -454,13 +482,13 @@ class CablePlayerActivity : Activity() {{
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_GUIDE -> {{ openDrawer(); return true }}
                 KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS -> {{ showBridgeSyncDialog(); return true }}
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {{
-                    if (allChannels.isNotEmpty()) playChannelByGlobalIndex((currentChannelIndex + 1) % allChannels.size)
+                    if (allChannels.isNotEmpty()) zapToChannel((currentChannelIndex + 1) % allChannels.size, immediate = false)
                     return true
                 }}
                 KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {{
                     if (allChannels.isNotEmpty()) {{
                         val prev = if (currentChannelIndex - 1 < 0) allChannels.lastIndex else currentChannelIndex - 1
-                        playChannelByGlobalIndex(prev)
+                        zapToChannel(prev, immediate = false)
                     }}
                     return true
                 }}
@@ -469,7 +497,6 @@ class CablePlayerActivity : Activity() {{
         }}
         return super.dispatchKeyEvent(event)
     }}
-
     private fun handleDigitInput(digit: Int) {{
         if (digitBuffer.length < 5) digitBuffer += digit.toString()
         numPadView.text = "CH $digitBuffer"
@@ -486,39 +513,80 @@ class CablePlayerActivity : Activity() {{
         mainHandler.postDelayed(hideBannerRunnable, 4000)
     }}
 
+    private fun zapToChannel(index: Int, immediate: Boolean) {{
+        val ch = allChannels.getOrNull(index) ?: return
+        currentChannelIndex = index
+        pendingZapRunnable?.let {{ mainHandler.removeCallbacks(it) }}
+        centerAlertView.visibility = View.GONE
+        showInfoBanner(ch, "Tuning...")
+
+        val task = Runnable {{
+            playChannelByGlobalIndex(index, 0)
+        }}
+        pendingZapRunnable = task
+        if (immediate) {{
+            task.run()
+        }} else {{
+            mainHandler.postDelayed(task, 350)
+        }}
+    }}
+
+    private fun fetchStreamCandidates(ch: CableChannel): ArrayList<StreamCandidate> {{
+        val now = System.currentTimeMillis()
+        val cached = streamCache[ch.streamApi]
+        if (cached != null && (now - cached.first) < 180_000L && cached.second.isNotEmpty()) {{
+            return cached.second
+        }}
+        val req = Request.Builder().url(ch.streamApi).build()
+        val json = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
+        val streams = json.optJSONArray("streams")
+        val candidates = ArrayList<StreamCandidate>()
+        if (streams != null) {{
+            for (i in 0 until streams.length()) {{
+                val s = streams.getJSONObject(i)
+                val url = s.optString("url").trim()
+                if (!url.startsWith("http")) continue
+                val headersMap = HashMap<String, String>()
+                val reqHeaders = s.optJSONObject("behaviorHints")?.optJSONObject("proxyHeaders")?.optJSONObject("request")
+                    ?: s.optJSONObject("headers")
+                reqHeaders?.keys()?.forEach {{ k -> headersMap[k] = reqHeaders.getString(k) }}
+                val drmUrl = s.optString("drmLicenseUrl")
+                    .ifEmpty {{ s.optJSONObject("drm")?.optString("licenseUrl") ?: "" }}
+                    .ifEmpty {{ s.optJSONObject("behaviorHints")?.optString("drmLicenseUrl") ?: "" }}
+                candidates.add(StreamCandidate(url, headersMap, drmUrl))
+            }}
+        }}
+        if (candidates.isNotEmpty()) {{
+            streamCache[ch.streamApi] = Pair(now, candidates)
+        }}
+        return candidates
+    }}
+
+    private fun prefetchNeighbors(index: Int) {{
+        if (allChannels.size < 2) return
+        val nextIdx = (index + 1) % allChannels.size
+        val prevIdx = if (index - 1 < 0) allChannels.lastIndex else index - 1
+        Thread {{
+            try {{ fetchStreamCandidates(allChannels[nextIdx]) }} catch (_: Throwable) {{}}
+            try {{ fetchStreamCandidates(allChannels[prevIdx]) }} catch (_: Throwable) {{}}
+        }}.start()
+    }}
+
     private fun playChannelByGlobalIndex(index: Int, attempt: Int = 0) {{
         val ch = allChannels.getOrNull(index) ?: return
         currentChannelIndex = index
         getSharedPreferences("cable_player_prefs", MODE_PRIVATE).edit().putInt("last_channel_idx", index).apply()
 
         val myToken = ++tuneToken
-        releasePlayerSafely()
+        player?.stop()
+        player?.clearMediaItems()
         centerAlertView.visibility = View.GONE
-        showInfoBanner(ch, if (attempt == 0) "Tuning..." else "Starting server ($attempt/10)...")
+        if (attempt > 0) showInfoBanner(ch, "Starting server ($attempt/10)...")
 
         Thread {{
             try {{
-                val req = Request.Builder().url(ch.streamApi).build()
-                val json = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
+                val candidates = fetchStreamCandidates(ch)
                 if (myToken != tuneToken) return@Thread
-
-                val streams = json.optJSONArray("streams")
-                val candidates = ArrayList<StreamCandidate>()
-                if (streams != null) {{
-                    for (i in 0 until streams.length()) {{
-                        val s = streams.getJSONObject(i)
-                        val url = s.optString("url").trim()
-                        if (!url.startsWith("http")) continue
-                        val headersMap = HashMap<String, String>()
-                        val reqHeaders = s.optJSONObject("behaviorHints")?.optJSONObject("proxyHeaders")?.optJSONObject("request")
-                            ?: s.optJSONObject("headers")
-                        reqHeaders?.keys()?.forEach {{ k -> headersMap[k] = reqHeaders.getString(k) }}
-                        val drmUrl = s.optString("drmLicenseUrl")
-                            .ifEmpty {{ s.optJSONObject("drm")?.optString("licenseUrl") ?: "" }}
-                            .ifEmpty {{ s.optJSONObject("behaviorHints")?.optString("drmLicenseUrl") ?: "" }}
-                        candidates.add(StreamCandidate(url, headersMap, drmUrl))
-                    }}
-                }}
 
                 mainHandler.post {{
                     if (myToken != tuneToken || isFinishing || isDestroyed) return@post
@@ -528,6 +596,7 @@ class CablePlayerActivity : Activity() {{
                         centerAlertView.visibility = View.VISIBLE
                     }} else {{
                         startExoCandidate(ch, candidates, 0, myToken)
+                        prefetchNeighbors(index)
                     }}
                 }}
             }} catch (_: Throwable) {{
@@ -556,53 +625,68 @@ class CablePlayerActivity : Activity() {{
             return
         }}
 
-        releasePlayerSafely()
-
-        val bandwidthMeter = DefaultBandwidthMeter.Builder(this).build()
-
-        val trackSelector = DefaultTrackSelector(
-            this,
-            AdaptiveTrackSelection.Factory(
-                10000,
-                25000,
-                25000,
-                0.75f
-            )
-        ).apply {{
-            setParameters(
-                buildUponParameters()
-                    .setMaxVideoSize(1920, 1080)
-                    .setAllowVideoMixedMimeTypeAdaptiveness(false)
-                    .setAllowVideoNonSeamlessAdaptiveness(false)
-                    .setAllowAudioMixedMimeTypeAdaptiveness(false)
-                    .setForceHighestSupportedBitrate(false)
-            )
-        }}
-
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                6000,
-                18000,
-                2000,
-                4000
-            )
-            .setTargetBufferBytes(12 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-
-        val renderersFactory = DefaultRenderersFactory(this)
-            .setEnableDecoderFallback(true)
-            .forceEnableMediaCodecAsynchronousQueueing()
-            .setAllowedVideoJoiningTimeMs(5000)
-
         val reqHeaders = LinkedHashMap<String, String>(cand.headers)
         if (!reqHeaders.containsKey("User-Agent")) {{
             reqHeaders["User-Agent"] = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
         }}
 
+        val headersSig = reqHeaders.toString()
+        val drmSig = cand.drmLicenseUrl
+
+        if (player == null || activeHeadersSignature != headersSig || activeDrmSignature != drmSig) {{
+            releasePlayerSafely()
+            activeHeadersSignature = headersSig
+            activeDrmSignature = drmSig
+
+            val bandwidthMeter = DefaultBandwidthMeter.Builder(this).build()
+
+            val trackSelector = DefaultTrackSelector(
+                this,
+                AdaptiveTrackSelection.Factory(
+                    10000,
+                    25000,
+                    25000,
+                    0.75f
+                )
+            ).apply {{
+                setParameters(
+                    buildUponParameters()
+                        .setMaxVideoSize(1920, 1080)
+                        .setAllowVideoMixedMimeTypeAdaptiveness(false)
+                        .setAllowVideoNonSeamlessAdaptiveness(false)
+                        .setAllowAudioMixedMimeTypeAdaptiveness(false)
+                        .setForceHighestSupportedBitrate(false)
+                )
+            }}
+
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    5000,
+                    15000,
+                    750,
+                    1500
+                )
+                .setTargetBufferBytes(12 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+
+            val renderersFactory = DefaultRenderersFactory(this)
+                .setEnableDecoderFallback(true)
+                .forceEnableMediaCodecAsynchronousQueueing()
+                .setAllowedVideoJoiningTimeMs(5000)
+
+            player = ExoPlayer.Builder(this, renderersFactory)
+                .setBandwidthMeter(bandwidthMeter)
+                .setTrackSelector(trackSelector)
+                .setLoadControl(loadControl)
+                .build().apply {{
+                    playerView.player = this
+                    setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+                }}
+        }}
+
         val dsFactory = OkHttpDataSource.Factory(okHttp)
             .setDefaultRequestProperties(reqHeaders)
-            .setTransferListener(bandwidthMeter)
 
         val mediaItemBuilder = MediaItem.Builder().setUri(cand.url)
         if (cand.drmLicenseUrl.startsWith("http")) {{
@@ -625,51 +709,45 @@ class CablePlayerActivity : Activity() {{
         }}
 
         var transientRetries = 0
+        val activePlayer = player ?: return
 
-        player = ExoPlayer.Builder(this, renderersFactory)
-            .setBandwidthMeter(bandwidthMeter)
-            .setTrackSelector(trackSelector)
-            .setLoadControl(loadControl)
-            .build().apply {{
-                playerView.player = this
-                setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-                addListener(object : Player.Listener {{
-                    override fun onPlaybackStateChanged(state: Int) {{
-                        if (token != tuneToken || isFinishing || isDestroyed) return
-                        if (state == Player.STATE_READY) {{
-                            transientRetries = 0
-                            centerAlertView.visibility = View.GONE
-                            val height = videoFormat?.height ?: 0
-                            val resLabel = if (height > 0) "LIVE • ${{height}}p" else "LIVE"
-                            showInfoBanner(ch, resLabel)
-                        }}
-                    }}
-
-                    override fun onPlayerError(error: PlaybackException) {{
-                        if (token != tuneToken || isFinishing || isDestroyed) return
-                        val isNetworkDrop =
-                            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
-                        mainHandler.post {{
-                            if (token != tuneToken || isFinishing || isDestroyed) return@post
-                            if (isNetworkDrop && transientRetries < 2) {{
-                                transientRetries++
-                                showInfoBanner(ch, "Rebuffering ($transientRetries/2)...")
-                                player?.prepare()
-                                player?.playWhenReady = true
-                            }} else {{
-                                startExoCandidate(ch, candidates, candIdx + 1, token)
-                            }}
-                        }}
-                    }}
-                }})
-                setMediaSource(mediaSource)
-                prepare()
-                playWhenReady = true
+        activePlayer.addListener(object : Player.Listener {{
+            override fun onPlaybackStateChanged(state: Int) {{
+                if (token != tuneToken || isFinishing || isDestroyed) return
+                if (state == Player.STATE_READY) {{
+                    transientRetries = 0
+                    centerAlertView.visibility = View.GONE
+                    val height = activePlayer.videoFormat?.height ?: 0
+                    val resLabel = if (height > 0) "LIVE • ${{height}}p" else "LIVE"
+                    showInfoBanner(ch, resLabel)
+                }}
             }}
-    }}
 
+            override fun onPlayerError(error: PlaybackException) {{
+                if (token != tuneToken || isFinishing || isDestroyed) return
+                activePlayer.removeListener(this)
+                val isNetworkDrop =
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                mainHandler.post {{
+                    if (token != tuneToken || isFinishing || isDestroyed) return@post
+                    if (isNetworkDrop && transientRetries < 2) {{
+                        transientRetries++
+                        showInfoBanner(ch, "Rebuffering ($transientRetries/2)...")
+                        activePlayer.prepare()
+                        activePlayer.playWhenReady = true
+                    }} else {{
+                        startExoCandidate(ch, candidates, candIdx + 1, token)
+                    }}
+                }}
+            }}
+        }})
+
+        activePlayer.setMediaSource(mediaSource)
+        activePlayer.prepare()
+        activePlayer.playWhenReady = true
+    }}
     private fun showBridgeSyncDialog() {{
         if (isFinishing || isDestroyed) return
         activeDialog?.dismiss()
@@ -716,6 +794,7 @@ class CablePlayerActivity : Activity() {{
             checkContainer.removeAllViews()
             foundCats.clear()
             foundBoxes.clear()
+
             Thread {{
                 try {{
                     ensureServerRunning()
@@ -834,7 +913,8 @@ class CablePlayerActivity : Activity() {{
                                 val itemType = item.optString("type", cat.type)
                                 val chName = item.optString("name", "Channel $num")
                                 val encId = URLEncoder.encode(itemId, "UTF-8").replace("+", "%20")
-                                synced.add(CableChannel(num++, chName, groupTitle, "$bridgeBase/stream/$itemType/$encId.json"))
+                                val gIdx = synced.size
+                                synced.add(CableChannel(num++, chName, groupTitle, "$bridgeBase/stream/$itemType/$encId.json", gIdx))
                             }}
                         }}
                     }}
@@ -844,10 +924,12 @@ class CablePlayerActivity : Activity() {{
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         allChannels.clear()
                         allChannels.addAll(synced)
+                        streamCache.clear()
+                        rebuildChannelIndexes()
                         refreshDrawerAdapters()
                         dialog.dismiss()
                         if (allChannels.isNotEmpty()) {{
-                            playChannelByGlobalIndex(0)
+                            zapToChannel(0, immediate = true)
                             openDrawer()
                         }}
                     }}
@@ -886,7 +968,7 @@ class CablePlayerActivity : Activity() {{
             val arr = JSONArray(f.readText(Charsets.UTF_8))
             for (i in 0 until arr.length()) {{
                 val o = arr.getJSONObject(i)
-                allChannels.add(CableChannel(o.getInt("n"), o.getString("t"), o.getString("g"), o.getString("u")))
+                allChannels.add(CableChannel(o.getInt("n"), o.getString("t"), o.getString("g"), o.getString("u"), i))
             }}
         }} catch (_: Throwable) {{}}
     }}
@@ -894,6 +976,7 @@ class CablePlayerActivity : Activity() {{
     override fun onStop() {{
         super.onStop()
         tuneToken++
+        pendingZapRunnable?.let {{ mainHandler.removeCallbacks(it) }}
         releasePlayerSafely()
     }}
 
