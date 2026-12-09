@@ -323,7 +323,7 @@ mainHandler.postDelayed(commitDigitsRunnable, 1600)
 }}
 private fun showInfoBanner(ch: CableChannel, status: String = "") {{
 val suffix = if (status.isNotEmpty()) "  -  $status" else ""
-infoBanner.text = "${{ch.number}}   ${{ch.name}}\n[${{ch.group}}]$suffix"
+infoBanner.text = "${{ch.number}}   ${{ch.name}}\\n[${{ch.group}}]$suffix"
 infoBanner.visibility = View.VISIBLE
 mainHandler.removeCallbacks(hideBannerRunnable)
 mainHandler.postDelayed(hideBannerRunnable, 4000)
