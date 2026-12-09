@@ -423,7 +423,7 @@ val req = Request.Builder().url(ch.streamApi).build()
 val json = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
 if (myToken != tuneToken) return@Thread
 val streams = json.optJSONArray("streams")
-val candidates = mutableListOf()
+val candidates = mutableListOf<StreamCandidate>()
 if (streams != null) {{
 for (i in 0 until streams.length()) {{
 val s = streams.getJSONObject(i)
@@ -450,14 +450,14 @@ startExoCandidate(ch, candidates, 0, myToken)
 mainHandler.post {{
 if (myToken == tuneToken && !isFinishing && !isDestroyed) {{
 showInfoBanner(ch, "Start server in Repos & Plugins")
-centerAlertView.text = "Stream Unavailable\nStart Internal Server"
+centerAlertView.text = "Stream Unavailable\\nStart Internal Server"
 centerAlertView.visibility = View.VISIBLE
 }}
 }}
 }}
 }}.start()
 }}
-private fun startExoCandidate(ch: CableChannel, candidates: List, candIdx: Int, token: Int) {{
+private fun startExoCandidate(ch: CableChannel, candidates: List<StreamCandidate>, candIdx: Int, token: Int) {{
 if (token != tuneToken || isFinishing || isDestroyed) return
 val cand = candidates.getOrNull(candIdx) ?: run {{
 showInfoBanner(ch, "Stream unavailable")
@@ -466,9 +466,7 @@ centerAlertView.visibility = View.VISIBLE
 return
 }}
 releasePlayerSafely()
-val bandwidthMeter = DefaultBandwidthMeter.Builder(this)
-.setResetOnNetworkTypeChanges(true)
-.build()
+val bandwidthMeter = DefaultBandwidthMeter.Builder(this).build()
 val trackSelector = DefaultTrackSelector(
 this,
 AdaptiveTrackSelection.Factory(
@@ -558,7 +556,7 @@ repoBtn.setOnClickListener {{
 dialog.dismiss()
 openBridgeManager()
 }}
-data class CatMeta(val id: String, val name: String, val type: String, val genres: List)
+data class CatMeta(val id: String, val name: String, val type: String, val genres: List<String>)
 val foundCats = mutableListOf<Pair<CatMeta, CheckBox>>()
 fetchBtn.setOnClickListener {{
 fetchBtn.isEnabled = false
@@ -570,13 +568,13 @@ try {{
 val req = Request.Builder().url("$bridgeBase/manifest.json").build()
 val manifest = okHttp.newCall(req).execute().use {{ JSONObject(it.body?.string() ?: "{{}}") }}
 val arr = manifest.optJSONArray("catalogs") ?: JSONArray()
-val parsed = mutableListOf()
+val parsed = mutableListOf<CatMeta>()
 for (i in 0 until arr.length()) {{
 val c = arr.getJSONObject(i)
 val id = c.optString("id")
 val name = c.optString("name", id)
 val type = c.optString("type", "tv")
-val genres = mutableListOf()
+val genres = mutableListOf<String>()
 val extras = c.optJSONArray("extra")
 if (extras != null) {{
 for (e in 0 until extras.length()) {{
@@ -613,7 +611,7 @@ if (foundCats.none {{ it.second.isChecked }}) foundCats.forEach {{ it.second.isC
 saveBtn.isEnabled = true
 saveBtn.requestFocus()
 }}
-}} catch (: Throwable) {{
+}} catch (_: Throwable) {{
 runOnUiThread {{
 if (isFinishing || isDestroyed) return@runOnUiThread
 fetchBtn.isEnabled = true
@@ -629,8 +627,8 @@ saveBtn.isEnabled = false
 fetchBtn.isEnabled = false
 Thread {{
 try {{
-val synced = mutableListOf()
-val seenIds = mutableSetOf()
+val synced = mutableListOf<CableChannel>()
+val seenIds = mutableSetOf<String>()
 var num = 101
 for (cat in chosen) {{
 val endpoints = mutableListOf<Pair<String, String>>()
@@ -646,7 +644,7 @@ if (!isFinishing && !isDestroyed) statusView.text = "Loading $groupTitle (${{syn
 val metas = try {{
 val r = Request.Builder().url(url).build()
 okHttp.newCall(r).execute().use {{ JSONObject(it.body?.string() ?: "{{}}").optJSONArray("metas") }}
-}} catch (: Throwable) {{ null }} ?: continue
+}} catch (_: Throwable) {{ null }} ?: continue
 for (m in 0 until metas.length()) {{
 val item = metas.getJSONObject(m)
 val itemId = item.optString("id")
@@ -684,7 +682,7 @@ statusView.text = "Sync failed. Please try again."
 dialog.show()
 }}
 private fun cacheFile(): File = File(filesDir, "merged_cable_channels.json")
-private fun saveChannelsToCache(list: List) {{
+private fun saveChannelsToCache(list: List<CableChannel>) {{
 val arr = JSONArray()
 for (ch in list) {{
 arr.put(JSONObject().apply {{
